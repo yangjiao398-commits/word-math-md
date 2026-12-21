@@ -108,7 +108,10 @@ def test_paper_page_offers_a_whole_paper_variant():
     assert "/variant-questions" in page
     assert "variantWholePaper" in page
     assert "/api/exam-bank/questions/' + encodeURIComponent(questionId) + '/variant'" in page
-    assert "deepseek解题动画" in page
+    assert "演示deepseek解题动画" in page
+    assert "生成deepseek动画" in page
+    assert "playDeepseekAnimation" in page
+    assert "/api/exam-bank/deepseek-animations" in page
     assert "/deepseek-animation" in page
     assert "deepseekAnimation" in page
 

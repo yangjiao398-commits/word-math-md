@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "engine": "plane",
+  "title": "第1题 · 集合的交集与补集",
+  "meta": "按详解逐步作图",
+  "view": {
+    "xMin": -0.3999999999999999,
+    "xMax": 4.4,
+    "yMin": -1.0,
+    "yMax": 1.0
+  },
+  "curves": [
+    {
+      "id": "axis",
+      "preset": "quadratic",
+      "color": "#2457d6",
+      "label": "数轴 y=0",
+      "labelCorner": "left",
+      "quadratic": {
+        "a": 0.0,
+        "b": 0.0,
+        "c": 0.0
+      }
+    }
+  ],
+  "steps": [
+    {
+      "id": "read",
+      "title": "审题：列出全集与集合",
+      "caption": "全集 U={1,2,3}，在数轴上标出三个元素；A={1,3} 取1和3，B={2,3} 取2和3。先看清集合中的元素，再按详解求交集与补集。",
+      "formula": [
+        "U=\\{1,2,3\\}",
+        "A=\\{1,3\\},\\ B=\\{2,3\\}"
+      ],
+      "curves": [
+        "axis"
+      ],
+      "intervals": [],
+      "markers": [
+        {
+          "x": 1.0,
+          "name": "1",
+          "tone": "up"
+        },
+        {
+          "x": 2.0,
+          "name": "2",
+          "tone": "up"
+        },
+        {
+          "x": 3.0,
+          "name": "3",
+          "tone": "up"
+        }
+      ],
+      "guides": [
+        {
+          "label": "1∈A",
+          "x": 1.0
+        },
+        {
+          "label": "2∈B",
+          "x": 2.0
+        },
+        {
+          "label": "3∈A,B",
+          "x": 3.0
+        }
+      ],
+      "draw": false,
+      "view": {
+        "xMin": -0.3999999999999999,
+        "xMax": 4.4,
+        "yMin": -1.0,
+        "yMax": 1.0
+      }
+    },
+    {
+      "id": "intersection",
+      "title": "求交集 A∩B",
+      "caption": "求交集：A 与 B 的公共元素只有 3，所以 A∩B={3}。数轴上只保留同时出现在 A、B 中的点 3，作为下一步求补集的对象。",
+      "formula": [
+        "A\\cap B=\\{3\\}"
+      ],
+      "curves": [
+        "axis"
+      ],
+      "intervals": [],
+      "markers": [
+        {
+          "x": 3.0,
+          "name": "A∩B={3}",
+          "tone": "up"
+        }
+      ],
+      "guides": [
+        {
+          "label": "公共元素3",
+          "x": 3.0
+        }
+      ],
+      "draw": false,
+      "view": {
+        "xMin": 1.6,
+        "xMax": 4.4,
+        "yMin": -1.0,
+        "yMax": 1.0
+      }
+    },
+    {
+      "id": "complement",
+      "title": "求补集",
+      "caption": "求补集：在全集 U={1,2,3} 中划去 A∩B={3}，剩下的元素是 1 和 2，因此 ∁_U(A∩B)={1,2}。",
+      "formula": [
+        "\\complement_U(A\\cap B)=U\\setminus\\{3\\}=\\{1,2\\}"
+      ],
+      "curves": [
+        "axis"
+      ],
+      "intervals": [],
+      "markers": [
+        {
+          "x": 1.0,
+          "name": "1",
+          "tone": "up"
+        },
+        {
+          "x": 2.0,
+          "name": "2",
+          "tone": "up"
+        }
+      ],
+      "guides": [
+        {
+          "label": "去掉3",
+          "x": 3.0
+        }
+      ],
+      "draw": false,
+      "view": {
+        "xMin": -0.3999999999999999,
+        "xMax": 4.4,
+        "yMin": -1.0,
+        "yMax": 1.0
+      }
+    },
+    {
+      "id": "check",
+      "title": "检验补集元素",
+      "caption": "检验：1 和 2 都在全集 U 中，且都不属于 A∩B={3}；3 因属于交集而被排除。故补集元素恰好为 1、2，没有遗漏。",
+      "formula": [
+        "1,2\\in U,\\quad 1,2\\notin\\{3\\}"
+      ],
+      "curves": [
+        "axis"
+      ],
+      "intervals": [],
+      "markers": [
+        {
+          "x": 1.0,
+          "name": "保留1",
+          "tone": "up"
+        },
+        {
+          "x": 2.0,
+          "name": "保留2",
+          "tone": "up"
+        },
+        {
+          "x": 3.0,
+          "name": "排除3",
+          "tone": "down"
+        }
+      ],
+      "guides": [
+        {
+          "label": "排除",
+          "x": 3.0
+        }
+      ],
+      "draw": false,
+      "view": {
+        "xMin": -0.3999999999999999,
+        "xMax": 4.4,
+        "yMin": -1.0,
+        "yMax": 1.0
+      }
+    },
+    {
+      "id": "answer",
+      "title": "结论与选项判断",
+      "caption": "结论：∁_U(A∩B)={1,2}，对应选项 B。A 含 3，3 在交集中；C 少了 2；D 含 0，而 0 不在全集 U 中，均不正确。",
+      "formula": [
+        "\\complement_U(A\\cap B)=\\{1,2\\}",
+        "选 B"
+      ],
+      "curves": [
+        "axis"
+      ],
+      "intervals": [],
+      "markers": [
+        {
+          "x": 1.0,
+          "name": "1",
+          "tone": "up"
+        },
+        {
+          "x": 2.0,
+          "name": "2",
+          "tone": "up"
+        }
+      ],
+      "guides": [
+        {
+          "label": "A错：3应去掉",
+          "x": 3.0
+        },
+        {
+          "label": "D错：0∉U",
+          "x": 0.0
+        }
+      ],
+      "draw": false,
+      "view": {
+        "xMin": -1.4,
+        "xMax": 4.4,
+        "yMin": -1.0,
+        "yMax": 1.0
+      }
+    }
+  ]
+}

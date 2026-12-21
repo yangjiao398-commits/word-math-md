@@ -308,6 +308,14 @@ CREATE TABLE IF NOT EXISTS variant_questions (
 CREATE INDEX IF NOT EXISTS variant_questions_paper_order
   ON variant_questions (variant_paper_id, sort_order);
 
+CREATE TABLE IF NOT EXISTS question_deepseek_animations (
+  question_id UUID PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '',
+  scene JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 ALTER TABLE papers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE question_options ENABLE ROW LEVEL SECURITY;
@@ -325,5 +333,6 @@ ALTER TABLE app_devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE variant_papers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE variant_questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE question_deepseek_animations ENABLE ROW LEVEL SECURITY;
 
 -- Backend uses the service role (bypasses RLS). Anon has no table access.

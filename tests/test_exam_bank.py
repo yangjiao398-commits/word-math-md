@@ -3,8 +3,11 @@ import uuid
 
 from word_math_md.exam_bank import (
     delete_paper,
+    get_deepseek_animation,
     get_variant_comparison,
+    list_deepseek_animation_lessons,
     list_variant_papers,
+    save_deepseek_animation,
     save_variant_question,
     PAPER_EXAM_TYPES,
     PAPER_GAOKAO_PAPERS,
@@ -485,6 +488,32 @@ def test_save_variant_question_then_compare_with_the_original(monkeypatch):
     assert pair["original"]["options"][0]["content_md"] == "$1$"
     assert pair["variant"]["stem_md"] == "第二次变式 $z$"
     assert pair["variant"]["answer_md"] == "B"
+
+
+def test_save_deepseek_animation_replaces_the_saved_scene(monkeypatch):
+    question_id = "22222222-2222-2222-2222-222222222222"
+    scene = {"title": "第一次", "engine": "plane", "steps": [{"title": "审题", "caption": "看题"}]}
+    client = _FakeClient(
+        {
+            "questions": [{"id": question_id}],
+            "question_deepseek_animations": [],
+        }
+    )
+    monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)
+    saved = save_deepseek_animation(question_id, scene, title="第一次")
+    assert question_id in saved["href"]
+    assert saved["href"].endswith("&embed=1&auto=1")
+    replacement = {"title": "第二次", "engine": "plane", "steps": [{"title": "结论", "caption": "选 C"}]}
+    save_deepseek_animation(question_id, replacement, title="第二次")
+    rows = client.tables["question_deepseek_animations"]
+    assert len(rows) == 1
+    assert rows[0]["title"] == "第二次"
+    assert rows[0]["scene"]["steps"][0]["caption"] == "选 C"
+    loaded = get_deepseek_animation(question_id)
+    assert loaded["scene"]["title"] == "第二次"
+    lessons = list_deepseek_animation_lessons()
+    assert lessons[question_id]["title"] == "第二次"
+    assert "deepseek-animation/scene" in lessons[question_id]["href"]
 
 
 def test_delete_paper_rejects_missing_and_invalid_ids(monkeypatch):

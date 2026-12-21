@@ -87,14 +87,17 @@ def test_model_scene_is_saved_for_the_player(monkeypatch) -> None:
         saved["id"] = question_id
         saved["scene"] = scene
         saved["title"] = title
-        return {"title": title, "href": f"/static/plane-player.html?scene=/static/scenes/authored/{question_id}.json&embed=1"}
+        return {
+            "title": title,
+            "href": f"/static/plane-player.html?scene=/api/exam-bank/questions/{question_id}/deepseek-animation/scene&embed=1",
+        }
 
     monkeypatch.setattr(deepseek_animation, "_model_complete", fake_complete)
     monkeypatch.setattr(deepseek_animation, "_model_configured", lambda: True)
-    monkeypatch.setattr(deepseek_animation, "save_scene", fake_save)
+    monkeypatch.setattr(deepseek_animation, "save_deepseek_animation", fake_save)
     result = deepseek_animation.generate_animation({"id": QID, "question_no": 8, "stem_md": "题干"})
     assert result["supported"] is True
-    assert f"{QID}.json" in result["href"]
+    assert f"/api/exam-bank/questions/{QID}/deepseek-animation/scene" in result["href"]
     assert "auto=1" in result["href"]
     assert saved["id"] == QID
     assert saved["scene"]["steps"][1]["markers"][0]["x"] == -1
@@ -114,7 +117,7 @@ def test_a_bad_scene_is_sent_back_for_one_repair(monkeypatch) -> None:
     monkeypatch.setattr(deepseek_animation, "_model_configured", lambda: True)
     monkeypatch.setattr(
         deepseek_animation,
-        "save_scene",
+        "save_deepseek_animation",
         lambda question_id, scene, title: {"title": title, "href": "/play"},
     )
     result = deepseek_animation.generate_animation({"id": QID, "question_no": 8})

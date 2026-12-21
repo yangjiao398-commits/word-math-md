@@ -69,9 +69,8 @@
     if (frame) frame.src = "about:blank";
   }
 
-  function open(questionId) {
-    const lesson = lessons[questionId];
-    if (!lesson) return;
+  function openLesson(lesson) {
+    if (!lesson || !lesson.href) return;
     const dlg = ensureDialog();
     document.getElementById("planeSolveTitle").textContent = lesson.title || "解题过程";
     const frame = document.getElementById("planeSolveFrame");
@@ -81,6 +80,10 @@
     dlg.hidden = false;
     dlg.style.display = "block";
     if (dlg.requestFullscreen) dlg.requestFullscreen().catch(function () {});
+  }
+
+  function open(questionId) {
+    openLesson(lessons[questionId]);
   }
 
   document.addEventListener("click", function (ev) {
@@ -104,5 +107,11 @@
   }
 
   refresh();
-  window.QuestionPlane = { lessons: lessons, open: open, close: close, refresh: refresh };
+  window.QuestionPlane = {
+    lessons: lessons,
+    open: open,
+    openHref: function (title, href) { openLesson({ title: title, href: href }); },
+    close: close,
+    refresh: refresh,
+  };
 })();

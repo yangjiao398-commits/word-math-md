@@ -8,13 +8,14 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from urllib.parse import quote
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -35,12 +36,14 @@ from word_math_md.exam_bank import (
     PAPER_SEMESTERS,
     exam_bank_configured,
     get_answer_sheet,
+    get_deepseek_animation,
     get_paper_questions,
     get_questions_by_ids,
     import_markdown_file,
     list_animations_for_codes,
     list_animations_for_question,
     list_answer_sheets,
+    list_deepseek_animation_lessons,
     list_knowledge_points,
     delete_paper,
     get_variant_comparison,
@@ -77,11 +80,30 @@ from word_math_md.plane_scenes import (
 from word_math_md.question_rewrite import rewrite_question
 from word_math_md.question_variant import variant_question
 from word_math_md.deepseek_animation import generate_animation
+from word_math_md.daily_page import page_html as daily_page_html
+from word_math_md.daily_practice import (
+    cached_variant,
+    check_answer,
+    hint_text,
+    load_daily,
+    load_daily_question,
+    public_variant,
+    remember_variant,
+)
 from word_math_md.knowledge_courseware import (
     delete_courseware,
     list_courseware,
     list_courseware_for_codes,
     upload_courseware,
+)
+from word_math_md.knowledge_practice import (
+    explain_current as practice_explain,
+    finish_round as practice_finish,
+    get_session as practice_session,
+    list_practice_points,
+    next_question as practice_next,
+    start_round as practice_start,
+    submit_answer as practice_submit,
 )
 from word_math_md.practice_page import page_html as practice_page_html
 from word_math_md.app_api import (
@@ -91,6 +113,7 @@ from word_math_md.app_api import (
     login_with_sms,
     public_user,
     register_device,
+    rewrite_html_assets,
     rewrite_preview_payload,
     send_sms_code,
     slim_papers,
@@ -129,6 +152,20 @@ app.add_middleware(
 
 WORK = Path(tempfile.gettempdir()) / "word-math-md-uploads"
 WORK.mkdir(parents=True, exist_ok=True)
+
+
+@app.on_event("startup")
+def _warm_daily_question() -> None:
+    if not exam_bank_configured():
+        return
+
+    def warm() -> None:
+        try:
+            load_daily()
+        except Exception:
+            return
+
+    threading.Thread(target=warm, daemon=True).start()
 PREVIEWS = WORK / "previews"
 PREVIEWS.mkdir(parents=True, exist_ok=True)
 _PREVIEW_ROOTS: dict[str, Path] = {}
@@ -808,7 +845,7 @@ def index() -> str:
   <main>
     <div class="brand no-print">word-math-md</div>
     <h1 class="no-print">MathDoc Converter</h1>
-    <p class="lead no-print">「word转换md文件」与高考数学助理「选择 Word 并转换为 Markdown」同一套流水线：OMML→LaTeX、mammoth、选项公式修复；图片以 data URL 嵌入并下载 .md。服务端口 {PORT}。独立模块：<a href="/knowledge">维护知识点</a> · <a href="/practice">知识点专项训练</a>。</p>
+    <p class="lead no-print">「word转换md文件」与高考数学助理「选择 Word 并转换为 Markdown」同一套流水线：OMML→LaTeX、mammoth、选项公式修复；图片以 data URL 嵌入并下载 .md。服务端口 {PORT}。独立模块：<a href="/daily">每日一题</a> · <a href="/knowledge">维护知识点</a> · <a href="/practice">知识点专项训练</a>。</p>
     <form id="f" class="no-print">
       <label>Word 文件 (.docx)</label>
       <input type="file" name="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required />
@@ -842,6 +879,7 @@ def index() -> str:
         <button type="button" class="secondary" id="btnListPapers">查看已入库试卷</button>
         <button type="button" class="secondary" id="btnCompareVariants">对比变式试卷</button>
         <button type="button" class="secondary" id="btnKpAdmin">维护知识点</button>
+        <button type="button" class="secondary" id="btnDaily">每日一题</button>
         <button type="button" class="secondary" id="btnPractice">知识点专项训练</button>
       </div>
     </form>
@@ -959,6 +997,8 @@ def index() -> str:
     const btnListPapers = document.getElementById('btnListPapers');
     const btnKpAdmin = document.getElementById('btnKpAdmin');
     if (btnKpAdmin) btnKpAdmin.addEventListener('click', () => {{ location.href = '/knowledge'; }});
+    const btnDaily = document.getElementById('btnDaily');
+    if (btnDaily) btnDaily.addEventListener('click', () => {{ location.href = '/daily'; }});
     const btnPractice = document.getElementById('btnPractice');
     if (btnPractice) btnPractice.addEventListener('click', () => {{ location.href = '/practice'; }});
     const oleFile = document.getElementById('oleFile');
@@ -1389,10 +1429,15 @@ def index() -> str:
             card += '<button type="button" class="vs-open" data-plane-q="' +
               esc(q.question_id) + '">cursor解题动画</button>';
           }}
+          if (q.question_id && deepseekLessons[q.question_id]) {{
+            card += '<button type="button" class="vs-open" data-ds-play="' +
+              esc(q.question_id) + '" data-ds-no="' + esc(q.index) +
+              '">演示deepseek解题动画</button>';
+          }}
           if (q.question_id) {{
             card += '<button type="button" class="vs-open" data-ds-anim="' +
               esc(q.question_id) + '" data-ds-no="' + esc(q.index) +
-              '">deepseek解题动画</button>';
+              '">生成deepseek动画</button>';
           }}
           card += '<span class="muted">动画演示审题、建模与求解思路</span>';
           card += '</div>';
@@ -1793,9 +1838,11 @@ def index() -> str:
         const catalogReady = window.QuestionPlane && window.QuestionPlane.refresh
           ? window.QuestionPlane.refresh()
           : Promise.resolve();
+        const deepseekReady = refreshDeepseekLessons();
         const res = await fetch('/api/exam-bank/papers/' + encodeURIComponent(paperId) + '/preview');
         const data = await readJson(res);
         await catalogReady;
+        await deepseekReady;
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
         const paper = data.paper || {{}};
         document.body.classList.add('viewing-paper');
@@ -1967,6 +2014,51 @@ def index() -> str:
       appendRewriteMath(panel, '【分析】', data.analysis_md || '');
       appendRewriteMath(panel, '【详解】', data.solution_md || '');
     }}
+    const deepseekLessons = {{}};
+    async function refreshDeepseekLessons() {{
+      try {{
+        const res = await fetch('/api/exam-bank/deepseek-animations', {{ cache: 'no-store' }});
+        const data = await readJson(res);
+        if (!res.ok) return deepseekLessons;
+        const incoming = data.lessons || {{}};
+        Object.keys(incoming).forEach(function(id) {{
+          if (incoming[id] && incoming[id].href) deepseekLessons[id] = incoming[id];
+        }});
+      }} catch (err) {{
+        return deepseekLessons;
+      }}
+      return deepseekLessons;
+    }}
+    function openDeepseekLesson(lesson) {{
+      if (!lesson || !lesson.href) return;
+      if (window.QuestionPlane && window.QuestionPlane.openHref) {{
+        window.QuestionPlane.openHref(lesson.title || 'DeepSeek 解题动画', lesson.href);
+      }} else {{
+        window.open(lesson.href, '_blank');
+      }}
+    }}
+    function ensureDeepseekPlayButton(generateBtn, questionId, questionNo) {{
+      const row = generateBtn.parentElement;
+      if (!row || row.querySelector('[data-ds-play="' + questionId + '"]')) return;
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'vs-open';
+      play.setAttribute('data-ds-play', questionId);
+      play.setAttribute('data-ds-no', questionNo);
+      play.textContent = '演示deepseek解题动画';
+      row.insertBefore(play, generateBtn);
+    }}
+    function playDeepseekAnimation(btn) {{
+      const questionId = btn.getAttribute('data-ds-play') || '';
+      const questionNo = btn.getAttribute('data-ds-no') || '';
+      const lesson = deepseekLessons[questionId];
+      if (!lesson || !lesson.href) {{
+        result.textContent = '第 ' + questionNo + ' 题还没有保存的 DeepSeek 解题动画。请先生成。';
+        return;
+      }}
+      openDeepseekLesson(lesson);
+      result.textContent = '正在演示第 ' + questionNo + ' 题已保存的 DeepSeek 解题动画。';
+    }}
     async function deepseekAnimation(btn) {{
       const questionId = btn.getAttribute('data-ds-anim') || '';
       const questionNo = btn.getAttribute('data-ds-no') || '';
@@ -1981,22 +2073,19 @@ def index() -> str:
         const data = await readJson(res);
         if (!res.ok) throw new Error(data.detail || data.message || '生成失败');
         if (!data.supported || !data.href) throw new Error(data.message || '生成失败');
-        if (window.QuestionPlane) {{
-          window.QuestionPlane.lessons[questionId] = {{
-            title: data.title || 'DeepSeek 解题动画',
-            href: data.href,
-          }};
-          window.QuestionPlane.open(questionId);
-        }} else {{
-          window.open(data.href, '_blank');
-        }}
-        result.textContent = '第 ' + questionNo + ' 题的 DeepSeek 解题动画已打开。';
+        deepseekLessons[questionId] = {{
+          title: data.title || 'DeepSeek 解题动画',
+          href: data.href,
+        }};
+        ensureDeepseekPlayButton(btn, questionId, questionNo);
+        openDeepseekLesson(deepseekLessons[questionId]);
+        result.textContent = '第 ' + questionNo + ' 题的 DeepSeek 解题动画已保存。之后点「演示deepseek解题动画」即可重复观看。';
       }} catch (err) {{
         result.textContent = 'DeepSeek 解题动画失败: ' + err.message;
         alert('DeepSeek 解题动画失败: ' + err.message);
       }} finally {{
         btn.disabled = false;
-        btn.textContent = 'deepseek解题动画';
+        btn.textContent = '生成deepseek动画';
       }}
     }}
     async function generateVariant(btn) {{
@@ -2118,6 +2207,13 @@ def index() -> str:
         ev.preventDefault();
         ev.stopPropagation();
         variantQuestion(variantBtn);
+        return;
+      }}
+      const dsPlay = ev.target.closest('[data-ds-play]');
+      if (dsPlay && questions.contains(dsPlay)) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        playDeepseekAnimation(dsPlay);
         return;
       }}
       const dsAnim = ev.target.closest('[data-ds-anim]');
@@ -2743,7 +2839,7 @@ def index() -> str:
     }});
   </script>
   <script src="/static/knowledge-courseware.js?v=7"></script>
-  <script src="/static/question-plane.js?v=10"></script>
+  <script src="/static/question-plane.js?v=11"></script>
   <script src="/static/visual-solve.js?v=q8c"></script>
 </body>
 </html>"""
@@ -3330,6 +3426,17 @@ def api_plane_scenes() -> JSONResponse:
     return JSONResponse({"ok": True, "lessons": load_lessons()})
 
 
+@app.get("/api/exam-bank/deepseek-animations")
+def api_deepseek_animations() -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        lessons = list_deepseek_animation_lessons()
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse({"ok": True, "lessons": lessons})
+
+
 @app.post("/api/plane-scenes/draft")
 def api_plane_scene_draft(body: PlaneDraftIn) -> JSONResponse:
     scene = draft_scene(body.text, title=body.title, stem=body.stem, analysis=body.analysis)
@@ -3386,6 +3493,21 @@ def api_plane_scene_source(question_id: str) -> JSONResponse:
             "scene": scene,
         }
     )
+
+
+@app.get("/api/exam-bank/questions/{question_id}/deepseek-animation/scene")
+def api_deepseek_animation_scene(question_id: str) -> JSONResponse:
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", question_id or ""):
+        raise HTTPException(400, "无效的题目 id")
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        saved = get_deepseek_animation(question_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if not saved:
+        raise HTTPException(404, "这道题还没有保存解题动画")
+    return JSONResponse(saved["scene"])
 
 
 @app.post("/api/exam-bank/questions/{question_id}/deepseek-animation")
@@ -3452,9 +3574,209 @@ def api_save_plane_scene(question_id: str, body: PlaneSceneIn) -> JSONResponse:
     return JSONResponse({"ok": True, "lesson": lesson})
 
 
-@app.get("/practice", response_class=HTMLResponse)
-def practice_page() -> str:
-    return practice_page_html()
+@app.get("/practice")
+def practice_page():
+    return HTMLResponse(practice_page_html())
+
+
+class PracticeStartIn(BaseModel):
+    code: str = ""
+    session_id: str = ""
+
+
+class PracticeAnswerIn(BaseModel):
+    answer: str = ""
+
+
+def _practice_bank_or_503() -> None:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+
+
+def _practice_payload(payload: dict) -> JSONResponse:
+    if payload.get("ok") is False:
+        raise HTTPException(400, str(payload.get("message") or "专项训练请求失败。"))
+    return JSONResponse(payload)
+
+
+@app.get("/api/practice/knowledge-points")
+def api_practice_knowledge_points() -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        points = list_practice_points()
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse({"ok": True, "knowledge_points": points})
+
+
+@app.post("/api/practice/start")
+def api_practice_start(body: PracticeStartIn) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_start(body.code, body.session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.get("/api/practice/session/{session_id}")
+def api_practice_session(session_id: str) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_session(session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if not payload:
+        raise HTTPException(404, "本轮练习不存在，请重新选择知识点。")
+    return JSONResponse(payload)
+
+
+@app.post("/api/practice/session/{session_id}/submit")
+def api_practice_submit(session_id: str, body: PracticeAnswerIn) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_submit(session_id, body.answer)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.get("/api/practice/session/{session_id}/explain")
+def api_practice_explain(session_id: str) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_explain(session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.post("/api/practice/session/{session_id}/next")
+def api_practice_next(session_id: str) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_next(session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.post("/api/practice/session/{session_id}/finish")
+def api_practice_finish(session_id: str) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_finish(session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.get("/daily", response_class=HTMLResponse)
+def daily_page() -> str:
+    return daily_page_html()
+
+
+class DailyAnswerIn(BaseModel):
+    question_id: str = ""
+    answer: str = ""
+
+
+def _daily_or_503() -> dict:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        return load_daily()
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+def _attach_daily_html(payload: dict) -> dict:
+    if not payload.get("ok"):
+        return payload
+    question = dict(payload.get("question") or {})
+    numbered = [
+        {
+            "question_no": 1,
+            "stem_md": question.get("stem_md") or "",
+            "options": question.get("options") or [],
+        }
+    ]
+    dest = WORK / "preview-bank" / "daily"
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    src = dest / "paper.md"
+    src.write_text(questions_to_markdown(numbered), encoding="utf-8")
+    try:
+        data = parse_markdown_like_gaokao(src)
+        parsed = (data.get("questions") or [{}])[0]
+        question["stem_html"] = rewrite_html_assets(str(parsed.get("stemHtml") or ""))
+    except Exception:
+        question["stem_html"] = ""
+    out = dict(payload)
+    out["question"] = question
+    out["katex"] = app_runtime_config()["katex"]
+    return out
+
+
+@app.get("/api/daily")
+def api_daily() -> JSONResponse:
+    return JSONResponse(_daily_or_503())
+
+
+@app.get("/api/daily/hint")
+def api_daily_hint(question_id: str, level: int = 1) -> JSONResponse:
+    question = load_daily_question(question_id)
+    if not question:
+        raise HTTPException(404, "这不是今天的题目")
+    daily = load_daily()
+    text = hint_text(
+        question,
+        max(1, min(3, level)),
+        daily.get("knowledge") or {},
+        str((daily.get("watch") or {}).get("caption") or ""),
+    )
+    return JSONResponse({"ok": True, "level": level, "hint": text})
+
+
+@app.post("/api/daily/check")
+def api_daily_check(body: DailyAnswerIn) -> JSONResponse:
+    question = load_daily_question(body.question_id)
+    if not question:
+        raise HTTPException(404, "这不是今天的题目")
+    result = check_answer(question, body.answer)
+    return JSONResponse({"ok": True, **result})
+
+
+@app.post("/api/daily/variant")
+def api_daily_variant(body: DailyAnswerIn) -> JSONResponse:
+    question = load_daily_question(body.question_id)
+    if not question:
+        raise HTTPException(404, "这不是今天的题目")
+    try:
+        variant = variant_question(question)
+    except Exception as exc:
+        variant = {"supported": False, "message": f"变式失败：{exc}"}
+    if variant.get("supported"):
+        saved = dict(variant)
+        saved["type_code"] = question.get("type_code") or ""
+        remember_variant(body.question_id, saved)
+    return JSONResponse({"ok": True, **public_variant(variant)})
+
+
+@app.post("/api/daily/variant-check")
+def api_daily_variant_check(body: DailyAnswerIn) -> JSONResponse:
+    variant = cached_variant(body.question_id)
+    if not variant:
+        raise HTTPException(404, "请先生成今天的变式")
+    result = check_answer(
+        {
+            "type_code": variant.get("type_code") or "solution",
+            "answer_md": variant.get("answer") or variant.get("answer_md") or "",
+        },
+        body.answer,
+    )
+    return JSONResponse({"ok": True, **result})
 
 
 @app.get("/api/exam-bank/knowledge-points")
@@ -4230,6 +4552,38 @@ async def api_app_grade_sheet(
     )
 
 
+@app.get("/api/app/daily")
+def api_app_daily(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    payload = dict(_daily_or_503())
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.get("/api/app/daily/hint")
+def api_app_daily_hint(question_id: str, level: int = 1, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_daily_hint(question_id, level)
+
+
+@app.post("/api/app/daily/check")
+def api_app_daily_check(body: DailyAnswerIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_daily_check(body)
+
+
+@app.post("/api/app/daily/variant")
+def api_app_daily_variant(body: DailyAnswerIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_daily_variant(body)
+
+
+@app.post("/api/app/daily/variant-check")
+def api_app_daily_variant_check(body: DailyAnswerIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_daily_variant_check(body)
+
+
 @app.get("/api/app/knowledge-points")
 def api_app_knowledge_points(user: dict = Depends(_app_user)) -> JSONResponse:
     if not exam_bank_configured():
@@ -4240,6 +4594,52 @@ def api_app_knowledge_points(user: dict = Depends(_app_user)) -> JSONResponse:
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
     return JSONResponse({"ok": True, "knowledge_points": points})
+
+
+@app.get("/api/app/practice/knowledge-points")
+def api_app_practice_knowledge_points(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_knowledge_points()
+
+
+@app.post("/api/app/practice/start")
+def api_app_practice_start(body: PracticeStartIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_start(body)
+
+
+@app.get("/api/app/practice/session/{session_id}")
+def api_app_practice_session(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_session(session_id)
+
+
+@app.post("/api/app/practice/session/{session_id}/submit")
+def api_app_practice_submit(
+    session_id: str,
+    body: PracticeAnswerIn,
+    user: dict = Depends(_app_user),
+) -> JSONResponse:
+    _require_member(user)
+    return api_practice_submit(session_id, body)
+
+
+@app.get("/api/app/practice/session/{session_id}/explain")
+def api_app_practice_explain(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_explain(session_id)
+
+
+@app.post("/api/app/practice/session/{session_id}/next")
+def api_app_practice_next(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_next(session_id)
+
+
+@app.post("/api/app/practice/session/{session_id}/finish")
+def api_app_practice_finish(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_finish(session_id)
 
 
 @app.post("/api/app/questions-by-knowledge")

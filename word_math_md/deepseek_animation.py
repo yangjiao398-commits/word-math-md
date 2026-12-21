@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from word_math_md.plane_scenes import plain_solution, save_scene, validate_scene
+from word_math_md.exam_bank import save_deepseek_animation
+from word_math_md.plane_scenes import plain_solution, validate_scene
 from word_math_md.question_variant import _model_complete, _model_configured, _parse_json
 
 _NEXT_SECTION = re.compile(r"(?m)^\s*[一二三四五六七八九十]+、")
@@ -109,7 +110,7 @@ def generate_animation(question: dict[str, Any]) -> dict[str, Any]:
         detail = errors[-1] if errors else "没有返回场景"
         return {"ok": True, "supported": False, "message": f"DeepSeek 给出的动画场景不可用：{detail}"}
     title = str(scene.get("title") or "DeepSeek 解题动画").strip()[:80]
-    lesson = save_scene(str(question.get("id") or ""), scene, title=title)
+    lesson = save_deepseek_animation(str(question.get("id") or ""), scene, title=title)
     href = str(lesson["href"])
     if "auto=1" not in href:
         href += "&auto=1"

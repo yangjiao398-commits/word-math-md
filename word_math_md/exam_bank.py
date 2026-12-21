@@ -1118,6 +1118,74 @@ def _clean_variant_options(options: Any) -> list[dict[str, str]]:
     return cleaned
 
 
+def deepseek_animation_href(question_id: str) -> str:
+    return (
+        "/static/plane-player.html?scene="
+        + f"/api/exam-bank/questions/{question_id}/deepseek-animation/scene"
+        + "&embed=1&auto=1"
+    )
+
+
+def save_deepseek_animation(question_id: str, scene: dict[str, Any], *, title: str) -> dict[str, str]:
+    """Store one DeepSeek plane scene for a question. A later run replaces it."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", question_id or ""):
+        raise ValueError("无效的题目 id")
+    if not isinstance(scene, dict):
+        raise ValueError("动画场景无效")
+    client = _client()
+    found = client.table("questions").select("id").eq("id", question_id).limit(1).execute()
+    if not found.data:
+        raise ValueError("题目不存在")
+    saved_title = (title or str(scene.get("title") or "") or "DeepSeek 解题动画").strip()[:80]
+    now = datetime.now(timezone.utc).isoformat()
+    client.table("question_deepseek_animations").upsert(
+        {
+            "question_id": question_id,
+            "title": saved_title,
+            "scene": scene,
+            "updated_at": now,
+        },
+        on_conflict="question_id",
+    ).execute()
+    return {"title": saved_title, "href": deepseek_animation_href(question_id)}
+
+
+def get_deepseek_animation(question_id: str) -> dict[str, Any] | None:
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", question_id or ""):
+        raise ValueError("无效的题目 id")
+    client = _client()
+    res = (
+        client.table("question_deepseek_animations")
+        .select("question_id,title,scene")
+        .eq("question_id", question_id)
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        return None
+    row = res.data[0]
+    scene = row.get("scene")
+    if not isinstance(scene, dict):
+        return None
+    return {"question_id": question_id, "title": str(row.get("title") or ""), "scene": scene}
+
+
+def list_deepseek_animation_lessons() -> dict[str, dict[str, str]]:
+    """Catalog entries that replay a saved scene without calling DeepSeek."""
+    client = _client()
+    res = client.table("question_deepseek_animations").select("question_id,title").execute()
+    lessons: dict[str, dict[str, str]] = {}
+    for row in res.data or []:
+        question_id = str(row.get("question_id") or "")
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", question_id):
+            continue
+        lessons[question_id] = {
+            "title": str(row.get("title") or "DeepSeek 解题动画"),
+            "href": deepseek_animation_href(question_id),
+        }
+    return lessons
+
+
 def list_variant_papers(limit: int = 50) -> list[dict[str, Any]]:
     client = _client()
     res = (

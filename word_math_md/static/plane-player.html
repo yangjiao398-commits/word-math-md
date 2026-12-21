@@ -25,7 +25,9 @@
   <script>
     const params = new URLSearchParams(location.search);
     const sceneUrl = params.get("scene") || "";
-    if (!/^\/static\/scenes\/[A-Za-z0-9_./-]+\.json$/.test(sceneUrl) || sceneUrl.indexOf("..") >= 0) {
+    const staticScene = /^\/static\/scenes\/[A-Za-z0-9_./-]+\.json$/;
+    const storedScene = /^\/api\/exam-bank\/questions\/[0-9a-fA-F-]{36}\/deepseek-animation\/scene$/;
+    if ((!staticScene.test(sceneUrl) && !storedScene.test(sceneUrl)) || sceneUrl.indexOf("..") >= 0) {
       const stage = document.getElementById("stage");
       stage.className = "plane-error";
       stage.textContent = "场景地址无效";
@@ -40,6 +42,8 @@
           document.getElementById("lead").textContent = scene.meta || "";
           const stage = document.getElementById("stage");
           stage.textContent = "";
+          const until = Number(params.get("until") || "0");
+          if (until > 0 && Array.isArray(scene.steps)) scene.steps = scene.steps.slice(0, until);
           window.PlanePlayer.mount(stage, scene, { autoplay: params.get("auto") === "1" });
         })
         .catch(function (err) {
