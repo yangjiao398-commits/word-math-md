@@ -1,8 +1,8 @@
 from word_math_md.daily_practice import (
     check_answer,
     choose_question_id,
+    choose_question_ids,
     first_formula,
-    hint_text,
     public_question,
 )
 
@@ -16,17 +16,49 @@ def test_same_day_picks_the_same_question() -> None:
     assert first in ids
 
 
-def test_hint_hides_the_solution_until_the_third_ask() -> None:
-    question = {
-        "analysis_md": "先看定义域。再比较端点。",
-        "solution_md": "所以选 C。",
-        "answer_md": "C",
-    }
-    knowledge = {"code": "1.1", "description": "集合的含义"}
-    assert "集合的含义" in hint_text(question, 1, knowledge)
-    assert "所以选 C" not in hint_text(question, 1, knowledge)
-    assert "先看定义域" in hint_text(question, 2, knowledge)
-    assert "所以选 C" in hint_text(question, 3, knowledge)
+def test_daily_round_picks_the_requested_count() -> None:
+    ids = ["d", "b", "a", "c"]
+    first = choose_question_ids("2026-12-21", "1.1", ids, 3, avoid_id="a")
+    second = choose_question_ids("2026-12-21", "1.1", ids, 3, avoid_id="a")
+    assert first == second
+    assert len(first) == 3
+    assert len(set(first)) == 3
+    assert "a" not in first
+
+
+def test_steps_keep_four_fields_and_hint_only_asks() -> None:
+    from word_math_md.solution_steps import extract_steps
+    from word_math_md.step_coach import hint_ask, new_coach, public_coach
+
+    steps = extract_steps("先看定义域。再比较端点。", "所以选 C。")
+    assert steps
+    assert set(steps[0]) >= {"action", "ask", "reveal", "expect"}
+    coach = new_coach(steps)
+    shown = public_coach(coach, steps)
+    assert shown["reveal"] == ""
+    assert shown["expect"] == ""
+    assert shown["steps"] == []
+    from word_math_md.step_coach import next_solution_hint
+
+    first = next_solution_hint(coach, steps)
+    assert first["hint_level"] == 1
+    assert "先看定义域" in first["hint"]
+    assert "所以选 C" not in first["hint"]
+    assert "第 1 步先自己做" not in first["hint"]
+    second = next_solution_hint(coach, steps)
+    assert second["hint_level"] == 2
+    assert len(second["hints"]) == 2
+    assert second["hints"][0] == first["hint"]
+    assert second["done"] is True
+    hint = hint_ask(coach, steps)
+    assert hint["hint"] == steps[0]["ask"]
+    from word_math_md.step_coach import after_original
+
+    after_original(coach, steps, False)
+    shown = public_coach(coach, steps)
+    assert shown["phase"] == "stepping"
+    assert shown["steps"][0]["reveal"] == steps[0]["reveal"]
+    assert "expect" not in shown["steps"][0]
 
 
 def test_public_question_drops_the_answer() -> None:
@@ -41,6 +73,22 @@ def test_public_question_drops_the_answer() -> None:
     )
     assert "answer_md" not in shown
     assert shown["options"][0]["label"] == "C"
+
+
+def test_public_question_unescapes_inequality_entities() -> None:
+    shown = public_question(
+        {
+            "id": "q1",
+            "stem_md": r"则不等式$\frac { f\left ( { x } \right ) } { x } &lt; 0$的解集为（ ）",
+            "options": [
+                {"label": "A", "content_md": r"$\{x\left | {x &lt; -2} \right .$或$x&gt;-2\}$"},
+            ],
+        }
+    )
+    assert "&lt;" not in shown["stem_md"]
+    assert r"$x < 0$" not in shown["stem_md"]
+    assert r"\frac { f\left ( { x } \right ) } { x } < 0" in shown["stem_md"]
+    assert shown["options"][0]["content_md"] == r"$\{x\left | {x < -2} \right .$或$x>-2\}$"
 
 
 def test_choice_answer_and_formula() -> None:
@@ -58,15 +106,30 @@ def test_daily_page_and_practice_start(monkeypatch) -> None:
 
     html = page_html()
     assert "每日一题" in html
-    assert "给我一句提示" in html
+    assert "看提示" in html
+    assert "选择题目数量" in html
+    assert "今天只做这一道" not in html
     assert "answer_md" not in html
 
     monkeypatch.setattr(server, "exam_bank_configured", lambda: True)
     monkeypatch.setattr(
         server,
         "load_daily",
-        lambda: {
+        lambda day=None: {
             "ok": True,
+            "need_count": True,
+            "day": "2026-12-21",
+            "max_count": 20,
+            "message": "先选择这次要做几道题。",
+        },
+    )
+    monkeypatch.setattr(
+        server,
+        "start_daily_round",
+        lambda count, session_id="", student_id="", question_ids=None, review_item_id="", reason="": {
+            "ok": True,
+            "need_count": False,
+            "session_id": "s1",
             "day": "2026-12-21",
             "reason": "recent_miss",
             "knowledge": {"code": "1.1", "description": "集合的含义"},
@@ -75,11 +138,9 @@ def test_daily_page_and_practice_start(monkeypatch) -> None:
                 "stem_md": "求集合",
                 "options": [{"label": "A", "content_md": "1"}],
             },
-            "watch": {"title": "审题", "caption": "先看条件", "href": ""},
-            "formula": {"when": "集合的含义", "formula": "", "example": ""},
+            "progress": {"current_no": 1, "total": count, "mastered": False},
         },
     )
-    monkeypatch.setattr(server, "_attach_daily_html", lambda payload: payload)
     client = TestClient(server.app)
     page = client.get("/daily")
     assert page.status_code == 200
@@ -92,5 +153,9 @@ def test_daily_page_and_practice_start(monkeypatch) -> None:
     assert "/daily" not in practice.headers.get("location", "")
     data = client.get("/api/daily").json()
     assert data["ok"] is True
-    assert "answer_md" not in data["question"]
-    assert "solution_md" not in data["question"]
+    assert data["need_count"] is True
+    started = client.post("/api/daily/start", json={"count": 3}).json()
+    assert started["ok"] is True
+    assert started["progress"]["total"] == 3
+    assert "answer_md" not in started["question"]
+    assert "solution_md" not in started["question"]

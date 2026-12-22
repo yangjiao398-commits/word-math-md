@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -503,6 +504,9 @@ def paper_filter_options() -> dict[str, list[str]]:
     }
 
 
+_CLIENT_LOCAL = threading.local()
+
+
 def _client():
     _load_env()
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
@@ -511,9 +515,16 @@ def _client():
         raise RuntimeError(
             "未配置题库。请在 .env 中设置 SUPABASE_URL 与 SUPABASE_SERVICE_ROLE_KEY。"
         )
+    wanted = (url, key)
+    cached = getattr(_CLIENT_LOCAL, "client", None)
+    if cached is not None and getattr(_CLIENT_LOCAL, "key", None) == wanted:
+        return cached
     from supabase import create_client
 
-    return create_client(url, key)
+    client = create_client(url, key)
+    _CLIENT_LOCAL.client = client
+    _CLIENT_LOCAL.key = wanted
+    return client
 
 
 def public_asset_url(storage_key: str) -> str:
@@ -1016,7 +1027,7 @@ def get_paper_questions(paper_id: str) -> dict[str, Any]:
         client.table("questions")
         .select(
             "id,question_no,sort_order,type_code,stem_md,stem_text,score,"
-            "answer_md,analysis_md,solution_md,knowledge_codes"
+            "answer_md,analysis_md,solution_md,knowledge_codes,extra"
         )
         .eq("paper_id", paper_id)
         .order("sort_order")
@@ -1567,7 +1578,7 @@ def list_questions_by_knowledge(
             client.table("questions")
             .select(
                 "id,paper_id,question_no,sort_order,type_code,stem_md,stem_text,score,"
-                "answer_md,analysis_md,solution_md,knowledge_codes"
+                "answer_md,analysis_md,solution_md,knowledge_codes,extra"
             )
             .in_("id", chunk)
         )
@@ -1634,7 +1645,7 @@ def get_questions_by_ids(question_ids: list[str], *, limit: int = 300) -> list[d
             client.table("questions")
             .select(
                 "id,paper_id,question_no,sort_order,type_code,stem_md,stem_text,score,"
-                "answer_md,analysis_md,solution_md,knowledge_codes"
+                "answer_md,analysis_md,solution_md,knowledge_codes,extra"
             )
             .in_("id", chunk)
             .execute()

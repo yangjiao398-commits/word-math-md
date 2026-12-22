@@ -69,6 +69,29 @@ from word_math_md.knowledge_catalog import (
     seed_gaokao_catalog,
     update_catalog_item,
 )
+from word_math_md.formula_daily_page import page_html as formula_daily_page_html
+from word_math_md.formula_drill import (
+    get_session as get_formula_session,
+    knowledge_points_with_formulas,
+    next_item as next_formula_item,
+    recall_knowledge_points,
+    recall_semesters,
+    reveal_hint as reveal_formula_hint,
+    memory_report as formula_memory_report,
+    self_check as formula_self_check,
+    show_answer as show_formula_answer,
+    start_match as start_formula_match,
+    start_recall as start_formula_recall,
+    submit_answer as submit_formula_answer,
+)
+from word_math_md.formula_library import (
+    list_formula_categories,
+    list_formula_semesters,
+    list_formulas,
+    seed_formula_library,
+)
+from word_math_md.formula_match_page import page_html as formula_match_page_html
+from word_math_md.formulas_page import page_html as formulas_page_html
 from word_math_md.knowledge_page import page_html as knowledge_page_html
 from word_math_md.plane_scenes import (
     draft_scene,
@@ -82,13 +105,20 @@ from word_math_md.question_variant import variant_question
 from word_math_md.deepseek_animation import generate_animation
 from word_math_md.daily_page import page_html as daily_page_html
 from word_math_md.daily_practice import (
-    cached_variant,
-    check_answer,
-    hint_text,
+    cached_session_variant,
+    daily_check,
+    daily_hint,
+    daily_step,
+    daily_variant_check,
+    daily_variant_failed,
+    daily_variant_ready,
+    get_daily_session,
     load_daily,
     load_daily_question,
+    next_daily_question,
     public_variant,
-    remember_variant,
+    remember_session_variant,
+    start_daily_round,
 )
 from word_math_md.knowledge_courseware import (
     delete_courseware,
@@ -97,7 +127,10 @@ from word_math_md.knowledge_courseware import (
     upload_courseware,
 )
 from word_math_md.knowledge_practice import (
+    check_variant as practice_check_variant,
     explain_current as practice_explain,
+    start_variant as practice_start_variant,
+    submit_current_step as practice_step,
     finish_round as practice_finish,
     get_session as practice_session,
     list_practice_points,
@@ -238,6 +271,18 @@ def build_paper_preview(paper_id: str) -> dict:
         item["score"] = dbq.get("score")
         item["knowledge_points"] = dbq.get("knowledge_points") or []
         item["knowledge_codes"] = dbq.get("knowledge_codes") or []
+    from word_math_md.solution_steps import ensure_question_steps, saved_variant_ids
+
+    question_ids = [str(row.get("id") or "") for row in (raw.get("questions") or []) if row.get("id")]
+    variant_ids = saved_variant_ids(question_ids)
+    by_id = {str(row.get("id") or ""): row for row in (raw.get("questions") or [])}
+    for item in data.get("questions") or []:
+        dbq = by_id.get(str(item.get("question_id") or ""))
+        if not dbq:
+            continue
+        steps = ensure_question_steps(dbq, persist=True)
+        item["has_steps"] = bool(steps)
+        item["has_variant"] = str(dbq.get("id") or "") in variant_ids
     return data
 
 
@@ -674,8 +719,44 @@ def index() -> str:
       display: inline-block; padding: 2px 8px; border-radius: 999px;
       font-size: 0.75rem; background: #243140; color: #c5d0dc;
     }}
-    .chip.ok {{ background: #1b3a2a; color: #7dcea0; }}
-    .chip.warn {{ background: #3a2a12; color: #f0c674; }}
+    .chip.ok, .chip.kp-ok {{ background: #1b3a2a; color: #7dcea0; font-weight: 700; }}
+    .chip.warn, .chip.kp-missing {{ background: #5a3410; color: #ffd27a; font-weight: 700; }}
+    .q-card.kp-linked {{
+      border-color: #2f6b4a;
+      box-shadow: inset 5px 0 0 #3dba7a;
+    }}
+    .q-card.kp-missing {{
+      border-color: #8a5a16;
+      box-shadow: inset 5px 0 0 #f0c674;
+      background: #1c1812;
+    }}
+    .kp-summary {{
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin: 0 0 14px; padding: 10px 12px;
+      border-radius: 10px; background: #1a222c; border: 1px solid var(--line);
+    }}
+    .kp-summary button {{
+      width: auto; margin: 0; padding: 6px 12px; font-size: 0.82rem;
+    }}
+    .kp-banner {{
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin: 0 0 12px; padding: 10px 12px; border-radius: 10px;
+    }}
+    .kp-banner.kp-banner-ok {{
+      background: #15241c; border: 1px solid #2f6b4a;
+    }}
+    .kp-banner.kp-banner-missing {{
+      background: #2a1d10; border: 1px solid #c4892a;
+    }}
+    .kp-banner strong {{ font-size: 0.95rem; }}
+    .kp-banner-ok strong {{ color: #7dcea0; }}
+    .kp-banner-missing strong {{ color: #ffd27a; }}
+    .kp-banner .kp-note {{ color: #f0c674; font-size: 0.85rem; }}
+    .kp-banner button {{
+      width: auto; margin: 0; padding: 7px 14px; font-size: 0.88rem;
+    }}
+    body.kp-only-missing .q-card.kp-linked {{ display: none; }}
+    body.kp-only-missing .paper-section:not(:has(.q-card.kp-missing)) {{ display: none; }}
     .q-card h3 {{ font-size: 0.85rem; color: var(--muted); margin: 0 0 6px; font-weight: 600; }}
     .q-card h4 {{ font-size: 0.85rem; color: var(--accent); margin: 0 0 6px; font-weight: 600; }}
     .q-block {{
@@ -735,6 +816,8 @@ def index() -> str:
       }}
       body.viewing-paper .no-print,
       body.viewing-paper .kp-row,
+      body.viewing-paper .kp-banner,
+      body.viewing-paper .kp-summary,
       body.viewing-paper #kpDialog,
       body.viewing-paper #sheetDialog,
       body.viewing-paper #vsDialog,
@@ -797,6 +880,8 @@ def index() -> str:
         padding: 0; margin: 0 0 8mm; color: #111;
         box-shadow: none;
       }}
+      body.kp-only-missing .q-card.kp-linked {{ display: block !important; }}
+      body.kp-only-missing .paper-section {{ display: block !important; }}
       body.viewing-paper .print-stem {{
         color: #111; line-height: 1.65;
       }}
@@ -845,7 +930,7 @@ def index() -> str:
   <main>
     <div class="brand no-print">word-math-md</div>
     <h1 class="no-print">MathDoc Converter</h1>
-    <p class="lead no-print">「word转换md文件」与高考数学助理「选择 Word 并转换为 Markdown」同一套流水线：OMML→LaTeX、mammoth、选项公式修复；图片以 data URL 嵌入并下载 .md。服务端口 {PORT}。独立模块：<a href="/daily">每日一题</a> · <a href="/knowledge">维护知识点</a> · <a href="/practice">知识点专项训练</a>。</p>
+    <p class="lead no-print">「word转换md文件」与高考数学助理「选择 Word 并转换为 Markdown」同一套流水线：OMML→LaTeX、mammoth、选项公式修复；图片以 data URL 嵌入并下载 .md。服务端口 {PORT}。独立模块：<a href="/today">今日学习</a> · <a href="/daily">每日一题</a> · <a href="/wrong-book">错题本</a> · <a href="/weekly">家长周报</a> · <a href="/formula-daily">每日背公式</a> · <a href="/formulas">公式库</a> · <a href="/formula-match">知识点对应公式</a> · <a href="/knowledge">维护知识点</a> · <a href="/practice">知识点专项训练</a>。</p>
     <form id="f" class="no-print">
       <label>Word 文件 (.docx)</label>
       <input type="file" name="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required />
@@ -879,7 +964,13 @@ def index() -> str:
         <button type="button" class="secondary" id="btnListPapers">查看已入库试卷</button>
         <button type="button" class="secondary" id="btnCompareVariants">对比变式试卷</button>
         <button type="button" class="secondary" id="btnKpAdmin">维护知识点</button>
+        <button type="button" class="secondary" id="btnToday">今日学习</button>
         <button type="button" class="secondary" id="btnDaily">每日一题</button>
+        <button type="button" class="secondary" id="btnWrongBook">错题本</button>
+        <button type="button" class="secondary" id="btnWeekly">家长周报</button>
+        <button type="button" class="secondary" id="btnFormulaDaily">每日背公式</button>
+        <button type="button" class="secondary" id="btnFormulas">公式库</button>
+        <button type="button" class="secondary" id="btnFormulaMatch">知识点对应公式</button>
         <button type="button" class="secondary" id="btnPractice">知识点专项训练</button>
       </div>
     </form>
@@ -997,8 +1088,20 @@ def index() -> str:
     const btnListPapers = document.getElementById('btnListPapers');
     const btnKpAdmin = document.getElementById('btnKpAdmin');
     if (btnKpAdmin) btnKpAdmin.addEventListener('click', () => {{ location.href = '/knowledge'; }});
+    const btnToday = document.getElementById('btnToday');
+    if (btnToday) btnToday.addEventListener('click', () => {{ location.href = '/today'; }});
     const btnDaily = document.getElementById('btnDaily');
     if (btnDaily) btnDaily.addEventListener('click', () => {{ location.href = '/daily'; }});
+    const btnWrongBook = document.getElementById('btnWrongBook');
+    if (btnWrongBook) btnWrongBook.addEventListener('click', () => {{ location.href = '/wrong-book'; }});
+    const btnWeekly = document.getElementById('btnWeekly');
+    if (btnWeekly) btnWeekly.addEventListener('click', () => {{ location.href = '/weekly'; }});
+    const btnFormulaDaily = document.getElementById('btnFormulaDaily');
+    if (btnFormulaDaily) btnFormulaDaily.addEventListener('click', () => {{ location.href = '/formula-daily'; }});
+    const btnFormulas = document.getElementById('btnFormulas');
+    if (btnFormulas) btnFormulas.addEventListener('click', () => {{ location.href = '/formulas'; }});
+    const btnFormulaMatch = document.getElementById('btnFormulaMatch');
+    if (btnFormulaMatch) btnFormulaMatch.addEventListener('click', () => {{ location.href = '/formula-match'; }});
     const btnPractice = document.getElementById('btnPractice');
     if (btnPractice) btnPractice.addEventListener('click', () => {{ location.href = '/practice'; }});
     const oleFile = document.getElementById('oleFile');
@@ -1240,12 +1343,55 @@ def index() -> str:
       }}
     }});
     let lastPreviewData = null;
+    function kpItems(q) {{
+      if (q && q.knowledge_points && q.knowledge_points.length) return q.knowledge_points;
+      return ((q && q.knowledge_codes) || []).map(code => ({{ code: code }}));
+    }}
     function kpChips(items) {{
       return (items || []).map(kp => {{
         const label = kp.minor_category || kp.major_category || kp.description || '';
-        return '<span class="chip">' + esc(kp.code) +
+        return '<span class="chip kp-ok">' + esc(kp.code) +
           (label ? ' ' + esc(label) : '') + '</span>';
       }}).join('');
+    }}
+    function refreshKpSummary() {{
+      const cards = document.querySelectorAll('[data-kp-card]');
+      let tagged = 0;
+      let missing = 0;
+      cards.forEach(card => {{
+        if (card.classList.contains('kp-linked')) tagged += 1;
+        else if (card.classList.contains('kp-missing')) missing += 1;
+      }});
+      const ok = document.querySelector('[data-kp-count="ok"]');
+      const miss = document.querySelector('[data-kp-count="missing"]');
+      if (ok) ok.textContent = '已关联 ' + tagged + ' 题';
+      if (miss) miss.textContent = '未标注 ' + missing + ' 题';
+    }}
+    function applyKpVisual(questionId, points) {{
+      const card = document.querySelector('[data-kp-card="' + questionId + '"]');
+      if (!card) return;
+      const tagged = (points || []).length > 0;
+      card.classList.toggle('kp-linked', tagged);
+      card.classList.toggle('kp-missing', !tagged);
+      const banner = card.querySelector('[data-kp-banner]');
+      if (banner) {{
+        banner.className = 'kp-banner no-print ' + (tagged ? 'kp-banner-ok' : 'kp-banner-missing');
+        const note = banner.querySelector('[data-kp-note]');
+        if (note) note.textContent = tagged ? '' : '这道题还没有关联课标知识点';
+      }}
+      card.querySelectorAll('[data-kp-badge]').forEach(badge => {{
+        badge.textContent = tagged ? '已关联知识点' : '未标注知识点';
+        if (badge.classList.contains('chip')) {{
+          badge.className = tagged ? 'chip kp-ok' : 'chip kp-missing';
+        }}
+      }});
+      const btn = card.querySelector('[data-kp-btn]');
+      if (btn) btn.textContent = tagged ? '修改知识点' : '去关联';
+      const holder = card.querySelector('[data-kp-list]');
+      if (holder) holder.innerHTML = kpChips(points);
+      const cw = card.querySelector('[data-cw-btn]');
+      if (cw) cw.setAttribute('data-cw-codes', (points || []).map(k => k.code).filter(Boolean).join(','));
+      refreshKpSummary();
     }}
     function examPrintTitle(paper) {{
       const raw = String((paper && (paper.title || paper.source_filename || paper.paper_code)) || '试卷');
@@ -1365,6 +1511,13 @@ def index() -> str:
           '</div>';
         html += '<div class="print-paper-title no-print">' + heading + '</div>';
         html += '<h1 class="print-exam-title">' + esc(examPrintTitle(paper)) + '</h1>';
+        if (qs.some(q => q.question_id)) {{
+          html += '<div class="kp-summary no-print">' +
+            '<span class="chip kp-ok" data-kp-count="ok">已关联 0 题</span>' +
+            '<span class="chip kp-missing" data-kp-count="missing">未标注 0 题</span>' +
+            '<button type="button" class="secondary" data-kp-filter>只看未标注</button>' +
+            '</div>';
+        }}
       }}
       if (data.headerHtml) {{
         html += '<div class="paper-masthead">' + eagerImages(data.headerHtml) + '</div>';
@@ -1382,13 +1535,45 @@ def index() -> str:
         return;
       }}
       function renderQuestionCard(q, qi) {{
-        let card = '<article class="q-card"><div class="q-meta">';
+        const points = kpItems(q);
+        const tagged = points.length > 0;
+        let card = '<article class="q-card' +
+          (q.question_id ? (tagged ? ' kp-linked' : ' kp-missing') : '') + '"' +
+          (q.question_id ? ' data-kp-card="' + esc(q.question_id) + '"' : '') +
+          '><div class="q-meta">';
         card += '<span class="chip">第 ' + esc(q.index) + ' 题</span>';
         if (formatScore(q.score)) card += '<span class="chip">' + esc(formatScore(q.score)) + ' 分</span>';
         card += q.answerHtml ? '<span class="chip ok">含答案</span>' : '<span class="chip warn">缺答案</span>';
         if (q.analysisHtml) card += '<span class="chip">含分析</span>';
         if (q.detailHtml) card += '<span class="chip">含详解</span>';
-        card += '</div><h3 class="no-print">题干</h3>';
+        if (q.question_id) {{
+          card += q.has_steps
+            ? '<span class="chip kp-ok">有步骤</span>'
+            : '<span class="chip kp-missing">无步骤</span>';
+          card += q.has_variant
+            ? '<span class="chip kp-ok">有变式</span>'
+            : '<span class="chip kp-missing">无变式</span>';
+        }}
+        if (q.question_id) {{
+          card += tagged
+            ? '<span class="chip kp-ok" data-kp-badge>已关联知识点</span>'
+            : '<span class="chip kp-missing" data-kp-badge>未标注知识点</span>';
+        }}
+        card += '</div>';
+        if (q.question_id) {{
+          card += '<div class="kp-banner no-print ' + (tagged ? 'kp-banner-ok' : 'kp-banner-missing') +
+            '" data-kp-banner>';
+          card += '<strong data-kp-badge>' + (tagged ? '已关联知识点' : '未标注知识点') + '</strong>';
+          card += '<span class="kp-note" data-kp-note>' +
+            (tagged ? '' : '这道题还没有关联课标知识点') + '</span>';
+          card += '<span data-kp-list="' + esc(q.question_id) + '">' + kpChips(points) + '</span>';
+          card += '<button type="button" class="secondary" data-kp-btn data-question-id="' +
+            esc(q.question_id) + '">' + (tagged ? '修改知识点' : '去关联') + '</button>';
+          card += '<button type="button" class="secondary linkish" data-cw-btn data-cw-codes="' +
+            esc(points.map(k => k.code).join(',')) + '">PPT 课件</button>';
+          card += '</div>';
+        }}
+        card += '<h3 class="no-print">题干</h3>';
         card += '<div class="print-q-head">' + esc(q.index) + '.' +
           (formatScore(q.score) ? '（' + esc(formatScore(q.score)) + '分）' : '') + '</div>';
         card += '<div class="rich-content print-stem">' + eagerImages(q.stemHtml || '') + '</div>';
@@ -1404,18 +1589,11 @@ def index() -> str:
         if (q.detailHtml) {{
           card += '<div class="q-block"><h4>【详解】</h4><div class="rich-content">' + q.detailHtml + '</div></div>';
         }}
-        if (q.question_id) {{
-          card += '<div class="q-block kp-row">';
-          card += '<button type="button" class="secondary linkish" data-kp-btn data-question-id="' +
-            esc(q.question_id) + '">相关知识点</button>';
-          card += '<button type="button" class="secondary linkish" data-cw-btn data-cw-codes="' +
-            esc((q.knowledge_points || []).map(k => k.code).join(',')) + '">PPT 课件</button>';
-          card += '<span data-kp-list="' + esc(q.question_id) + '">' + kpChips(q.knowledge_points) + '</span>';
-          card += '</div>';
-        }}
         if (paper) {{
           card += '<div class="q-block vs-row no-print">';
           if (q.question_id) {{
+            card += '<button type="button" class="vs-open" data-study="' +
+              esc(q.question_id) + '">看懂这一题</button>';
             card += '<button type="button" class="vs-open" data-variant="' +
               esc(q.question_id) + '">题型变式</button>';
           }}
@@ -1460,6 +1638,7 @@ def index() -> str:
       }}).join('');
       questions.innerHTML = html;
       questions.hidden = false;
+      refreshKpSummary();
     }}
     async function runParseMarkdown(file) {{
       btnParseMd.disabled = true;
@@ -1619,7 +1798,7 @@ def index() -> str:
       }});
     }}
     async function listBankPapers(statusText) {{
-      document.body.classList.remove('viewing-paper', 'has-paper-masthead');
+      document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
       result.classList.remove('paper-view');
       btnListPapers.disabled = true;
       const province = (document.getElementById('paperListProvince') || {{}}).value || '';
@@ -1782,7 +1961,7 @@ def index() -> str:
       }}
     }}
     async function listVariantPapers() {{
-      document.body.classList.remove('viewing-paper', 'has-paper-masthead');
+      document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
       result.classList.remove('paper-view');
       compareState = null;
       btnCompareVariants.disabled = true;
@@ -1845,6 +2024,7 @@ def index() -> str:
         await deepseekReady;
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
         const paper = data.paper || {{}};
+        document.body.classList.remove('kp-only-missing');
         document.body.classList.add('viewing-paper');
         result.classList.remove('paper-view');
         result.textContent = '已打开试卷，可在题目上方使用「打印试卷」。';
@@ -1852,7 +2032,7 @@ def index() -> str:
         const bar = document.getElementById('paperPreviewBar');
         if (bar) bar.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
       }} catch (err) {{
-        document.body.classList.remove('viewing-paper', 'has-paper-masthead');
+        document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
         result.classList.remove('paper-view');
         result.textContent = '读取试卷失败: ' + err.message;
         questions.innerHTML = '';
@@ -2202,6 +2382,14 @@ def index() -> str:
         variantWholePaper(paperVariants);
         return;
       }}
+      const studyBtn = ev.target.closest('[data-study]');
+      if (studyBtn && questions.contains(studyBtn)) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        const questionId = studyBtn.getAttribute('data-study') || '';
+        if (questionId) location.href = '/paper-study?question_id=' + encodeURIComponent(questionId);
+        return;
+      }}
       const variantBtn = ev.target.closest('[data-variant]');
       if (variantBtn && questions.contains(variantBtn)) {{
         ev.preventDefault();
@@ -2286,6 +2474,14 @@ def index() -> str:
         const idx = Number(vsBtn.getAttribute('data-vs-index'));
         const q = ((lastPreviewData && lastPreviewData.questions) || [])[idx];
         if (q && window.VisualSolve) window.VisualSolve.open(q);
+        return;
+      }}
+      const kpFilterBtn = ev.target.closest('[data-kp-filter]');
+      if (kpFilterBtn && questions.contains(kpFilterBtn)) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        const onlyMissing = document.body.classList.toggle('kp-only-missing');
+        kpFilterBtn.textContent = onlyMissing ? '显示全部题目' : '只看未标注';
         return;
       }}
       const kpBtn = ev.target.closest('[data-kp-btn]');
@@ -2481,8 +2677,7 @@ def index() -> str:
             }}
           }});
         }}
-        const holder = document.querySelector('[data-kp-list="' + kpQuestionId + '"]');
-        if (holder) holder.innerHTML = kpChips(saved);
+        applyKpVisual(kpQuestionId, saved);
         closeKpDialog();
       }} catch (err) {{
         document.getElementById('kpHint').textContent = '保存失败: ' + err.message;
@@ -2552,6 +2747,20 @@ def index() -> str:
           esc(item.score) + '/' + esc(item.max_score) + '</td></tr>';
       }}).join('');
       html += '</tbody></table>';
+      const remediation = data.remediation || [];
+      if (remediation.length) {{
+        html += '<div class="sheet-remediation"><p><strong>补救路径</strong>：分数只是起点。先按错题知识点补公式，再练同类题。</p>';
+        html += remediation.map(item => {{
+          const formulas = (item.formulas || []).map(row => row.title || row.formula_code).filter(Boolean).join('、');
+          const questions = (item.questions || []).length;
+          return '<p>' + esc(item.text || ('第 ' + item.question_no + ' 题错在' + (item.knowledge_label || '未标注知识点'))) +
+            (formulas ? ' 公式：' + esc(formulas) + '。' : '') +
+            (questions ? ' 可练 ' + esc(questions) + ' 道同类题。' : '') +
+            (item.knowledge_code ? ' <a href="/formula-daily?today=1&type=dictation&count=3&codes=' + encodeURIComponent(item.knowledge_code) + '">先默写公式</a> · <a href="/practice?today=1&code=' + encodeURIComponent(item.knowledge_code) + '">再练同类题</a>' : '') +
+            '</p>';
+        }}).join('');
+        html += '</div>';
+      }}
       if (data.ocr_text) {{
         html += '<details><summary>OCR 原文</summary><pre>' + esc(data.ocr_text).slice(0, 4000) + '</pre></details>';
       }}
@@ -2727,6 +2936,20 @@ def index() -> str:
           esc(item.score) + '/' + esc(item.max_score) + '</td></tr>';
       }}).join('');
       html += '</tbody></table>';
+      const remediation2 = data.remediation || [];
+      if (remediation2.length) {{
+        html += '<div class="sheet-remediation"><p><strong>补救路径</strong>：分数只是起点。先按错题知识点补公式，再练同类题。</p>';
+        html += remediation2.map(item => {{
+          const formulas = (item.formulas || []).map(row => row.title || row.formula_code).filter(Boolean).join('、');
+          const questions = (item.questions || []).length;
+          return '<p>' + esc(item.text || ('第 ' + item.question_no + ' 题错在' + (item.knowledge_label || '未标注知识点'))) +
+            (formulas ? ' 公式：' + esc(formulas) + '。' : '') +
+            (questions ? ' 可练 ' + esc(questions) + ' 道同类题。' : '') +
+            (item.knowledge_code ? ' <a href="/formula-daily?today=1&type=dictation&count=3&codes=' + encodeURIComponent(item.knowledge_code) + '">先默写公式</a> · <a href="/practice?today=1&code=' + encodeURIComponent(item.knowledge_code) + '">再练同类题</a>' : '') +
+            '</p>';
+        }}).join('');
+        html += '</div>';
+      }}
       if (data.ocr_text) {{
         html += '<details><summary>OCR 原文</summary><pre>' + esc(data.ocr_text).slice(0, 4000) + '</pre></details>';
       }}
@@ -3574,6 +3797,560 @@ def api_save_plane_scene(question_id: str, body: PlaneSceneIn) -> JSONResponse:
     return JSONResponse({"ok": True, "lesson": lesson})
 
 
+class FormulaDrillIn(BaseModel):
+    session_id: str = ""
+    option_id: str = ""
+    count: int = 5
+    code: str = ""
+    semester: str = ""
+    knowledge_codes: list[str] = []
+    question_type: str = "choice"
+    student_id: str = ""
+    self_correct: bool | None = None
+
+
+def _formula_drill_response(payload: dict) -> JSONResponse:
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "公式练习失败"))
+    return JSONResponse(payload)
+
+
+@app.get("/formula-daily", response_class=HTMLResponse)
+def formula_daily_page() -> str:
+    return formula_daily_page_html()
+
+
+@app.get("/api/formula-daily/semesters")
+def api_formula_daily_semesters() -> JSONResponse:
+    from word_math_md.formula_drill import recall_semesters
+
+    return JSONResponse({"ok": True, "semesters": recall_semesters()})
+
+
+@app.get("/api/formula-daily/knowledge-points")
+def api_formula_daily_knowledge_points(semester: str = "") -> JSONResponse:
+    from word_math_md.formula_drill import recall_knowledge_points
+
+    return JSONResponse({"ok": True, "knowledge_points": recall_knowledge_points(semester)})
+
+
+@app.get("/api/formula-daily")
+def api_formula_daily(session_id: str = "") -> JSONResponse:
+    payload = get_formula_session(session_id)
+    if not payload:
+        raise HTTPException(404, "这一轮背公式不存在")
+    return JSONResponse(payload)
+
+
+@app.post("/api/formula-daily/start")
+def api_formula_daily_start(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(
+        start_formula_recall(
+            body.count,
+            body.session_id,
+            body.semester,
+            body.code,
+            body.knowledge_codes,
+            body.question_type,
+            body.student_id,
+        )
+    )
+
+
+@app.post("/api/formula-daily/check")
+def api_formula_daily_check(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(submit_formula_answer(body.session_id, body.option_id))
+
+
+@app.post("/api/formula-daily/hint")
+def api_formula_daily_hint(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(reveal_formula_hint(body.session_id))
+
+
+@app.post("/api/formula-daily/next")
+def api_formula_daily_next(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(next_formula_item(body.session_id))
+
+
+@app.post("/api/formula-daily/show-answer")
+def api_formula_daily_show_answer(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(show_formula_answer(body.session_id))
+
+
+@app.post("/api/formula-daily/self-check")
+def api_formula_daily_self_check(body: FormulaDrillIn) -> JSONResponse:
+    if body.self_correct is None:
+        raise HTTPException(400, "请勾选默写是否正确")
+    return _formula_drill_response(formula_self_check(body.session_id, bool(body.self_correct)))
+
+
+@app.get("/formula-match", response_class=HTMLResponse)
+def formula_match_page() -> str:
+    return formula_match_page_html()
+
+
+@app.get("/api/formula-match/knowledge-points")
+def api_formula_match_points() -> JSONResponse:
+    return JSONResponse({"ok": True, "knowledge_points": knowledge_points_with_formulas()})
+
+
+@app.get("/api/formula-match")
+def api_formula_match(session_id: str = "") -> JSONResponse:
+    payload = get_formula_session(session_id)
+    if not payload:
+        raise HTTPException(404, "这一轮对应练习不存在")
+    return JSONResponse(payload)
+
+
+@app.post("/api/formula-match/start")
+def api_formula_match_start(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(start_formula_match(body.code, body.session_id, body.question_type, body.student_id))
+
+
+@app.post("/api/formula-match/check")
+def api_formula_match_check(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(submit_formula_answer(body.session_id, body.option_id))
+
+
+@app.post("/api/formula-match/hint")
+def api_formula_match_hint(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(reveal_formula_hint(body.session_id))
+
+
+@app.post("/api/formula-match/next")
+def api_formula_match_next(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(next_formula_item(body.session_id))
+
+
+@app.post("/api/formula-match/show-answer")
+def api_formula_match_show_answer(body: FormulaDrillIn) -> JSONResponse:
+    return _formula_drill_response(show_formula_answer(body.session_id))
+
+
+@app.post("/api/formula-match/self-check")
+def api_formula_match_self_check(body: FormulaDrillIn) -> JSONResponse:
+    if body.self_correct is None:
+        raise HTTPException(400, "请勾选默写是否正确")
+    return _formula_drill_response(formula_self_check(body.session_id, bool(body.self_correct)))
+
+
+@app.get("/api/formula-memory")
+def api_formula_memory(student_id: str = "") -> JSONResponse:
+    return JSONResponse(formula_memory_report(student_id))
+
+
+class TodayDoneIn(BaseModel):
+    student_id: str = ""
+    task_id: str = ""
+
+
+class WrongReviewIn(BaseModel):
+    student_id: str = ""
+    item_id: str = ""
+    question_id: str = ""
+    session_id: str = ""
+
+
+class PaperStudyIn(BaseModel):
+    student_id: str = ""
+    question_id: str = ""
+    session_id: str = ""
+
+
+@app.get("/today", response_class=HTMLResponse)
+def today_page() -> str:
+    from word_math_md.today_page import page_html as today_page_html
+
+    return today_page_html()
+
+
+@app.get("/wrong-book", response_class=HTMLResponse)
+def wrong_book_page() -> str:
+    from word_math_md.wrong_book_page import page_html as wrong_book_page_html
+
+    return wrong_book_page_html()
+
+
+@app.get("/weekly", response_class=HTMLResponse)
+def weekly_page() -> str:
+    from word_math_md.weekly_page import page_html as weekly_page_html
+
+    return weekly_page_html()
+
+
+@app.get("/paper-study", response_class=HTMLResponse)
+def paper_study_page() -> str:
+    from word_math_md.paper_study_page import page_html as paper_study_page_html
+
+    return paper_study_page_html()
+
+
+@app.get("/api/today")
+def api_today(student_id: str = "") -> JSONResponse:
+    from word_math_md.learning_store import today_plan
+
+    return JSONResponse(today_plan(student_id))
+
+
+@app.post("/api/today/done")
+def api_today_done(body: TodayDoneIn) -> JSONResponse:
+    from word_math_md.learning_store import mark_today_done
+
+    return JSONResponse(mark_today_done(body.student_id, body.task_id))
+
+
+@app.get("/api/learning-profile")
+def api_learning_profile(student_id: str = "") -> JSONResponse:
+    from word_math_md.learning_store import profile_payload
+
+    return JSONResponse(profile_payload(student_id))
+
+
+@app.get("/api/wrong-book")
+def api_wrong_book(student_id: str = "") -> JSONResponse:
+    from word_math_md.learning_store import wrong_book_payload
+
+    return JSONResponse(wrong_book_payload(student_id))
+
+
+@app.post("/api/wrong-book/review")
+def api_wrong_book_review(body: WrongReviewIn) -> JSONResponse:
+    from word_math_md.learning_store import pending_wrong
+
+    question_id = (body.question_id or "").strip()
+    if not question_id:
+        item = next((row for row in pending_wrong(body.student_id) if row.get("id") == body.item_id), None)
+        question_id = str((item or {}).get("question_id") or "")
+    if not question_id:
+        raise HTTPException(400, "请先选择一道待巩固的错题。")
+    payload = start_daily_round(
+        1,
+        body.session_id,
+        body.student_id,
+        [question_id],
+        body.item_id,
+        "review",
+    )
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "错题还不能重做"))
+    return JSONResponse(_attach_daily_html(payload) if payload.get("question") else payload)
+
+
+@app.post("/api/paper-study/start")
+def api_paper_study_start(body: PaperStudyIn) -> JSONResponse:
+    question_id = (body.question_id or "").strip()
+    if not question_id:
+        raise HTTPException(400, "请先选择一道题。")
+    payload = start_daily_round(1, body.session_id, body.student_id, [question_id], "", "paper_study")
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "这道题还不能开始"))
+    from word_math_md.learning_store import help_for_knowledge
+
+    question = payload.get("question") or {}
+    codes = []
+    try:
+        from word_math_md.exam_bank import get_questions_by_ids
+
+        rows = get_questions_by_ids([question_id])
+        codes = [str(code) for code in ((rows[0] if rows else {}).get("knowledge_codes") or []) if str(code).strip()]
+    except Exception:
+        codes = []
+    if codes:
+        payload["help"] = help_for_knowledge(codes[0])
+    return JSONResponse(_attach_daily_html(payload) if payload.get("question") else payload)
+
+
+@app.get("/api/weekly")
+def api_weekly(student_id: str = "") -> JSONResponse:
+    from word_math_md.learning_store import weekly_report
+
+    return JSONResponse(weekly_report(student_id))
+
+
+def _app_formula_response(payload: dict) -> JSONResponse:
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "公式练习失败"))
+    data = dict(payload)
+    data["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(data)
+
+
+def _app_formula_student(user: dict) -> str:
+    return str(user.get("id") or "")
+
+
+def _app_formula_library_response(response: JSONResponse) -> JSONResponse:
+    payload = json.loads(response.body.decode("utf-8"))
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.get("/api/app/formulas/semesters")
+def api_app_formula_semesters(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_library_response(api_formula_semesters())
+
+
+@app.get("/api/app/formulas/categories")
+def api_app_formula_categories(semester: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_library_response(api_formula_categories(semester))
+
+
+@app.get("/api/app/formulas")
+def api_app_formulas(semester: str = "", category: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_library_response(api_formulas(semester, category))
+
+
+@app.get("/api/app/formula-daily/semesters")
+def api_app_formula_daily_semesters(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return JSONResponse({"ok": True, "semesters": recall_semesters(), "katex": app_runtime_config()["katex"]})
+
+
+@app.get("/api/app/formula-daily/knowledge-points")
+def api_app_formula_daily_points(semester: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return JSONResponse({"ok": True, "knowledge_points": recall_knowledge_points(semester)})
+
+
+@app.get("/api/app/formula-daily")
+def api_app_formula_daily(session_id: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    payload = get_formula_session(session_id)
+    if not payload:
+        raise HTTPException(404, "这一轮背公式不存在")
+    return _app_formula_response(payload)
+
+
+@app.post("/api/app/formula-daily/start")
+def api_app_formula_daily_start(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(
+        start_formula_recall(
+            body.count,
+            body.session_id,
+            body.semester,
+            body.code,
+            body.knowledge_codes,
+            body.question_type,
+            _app_formula_student(user),
+        )
+    )
+
+
+@app.post("/api/app/formula-daily/check")
+def api_app_formula_daily_check(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(submit_formula_answer(body.session_id, body.option_id))
+
+
+@app.post("/api/app/formula-daily/hint")
+def api_app_formula_daily_hint(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(reveal_formula_hint(body.session_id))
+
+
+@app.post("/api/app/formula-daily/next")
+def api_app_formula_daily_next(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(next_formula_item(body.session_id))
+
+
+@app.post("/api/app/formula-daily/show-answer")
+def api_app_formula_daily_show_answer(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(show_formula_answer(body.session_id))
+
+
+@app.post("/api/app/formula-daily/self-check")
+def api_app_formula_daily_self_check(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    if body.self_correct is None:
+        raise HTTPException(400, "请勾选默写是否正确")
+    return _app_formula_response(formula_self_check(body.session_id, bool(body.self_correct)))
+
+
+@app.get("/api/app/formula-match/knowledge-points")
+def api_app_formula_match_points(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return JSONResponse({"ok": True, "knowledge_points": knowledge_points_with_formulas()})
+
+
+@app.get("/api/app/formula-match")
+def api_app_formula_match(session_id: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    payload = get_formula_session(session_id)
+    if not payload:
+        raise HTTPException(404, "这一轮对应练习不存在")
+    return _app_formula_response(payload)
+
+
+@app.post("/api/app/formula-match/start")
+def api_app_formula_match_start(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(
+        start_formula_match(body.code, body.session_id, body.question_type, _app_formula_student(user))
+    )
+
+
+@app.post("/api/app/formula-match/check")
+def api_app_formula_match_check(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(submit_formula_answer(body.session_id, body.option_id))
+
+
+@app.post("/api/app/formula-match/hint")
+def api_app_formula_match_hint(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(reveal_formula_hint(body.session_id))
+
+
+@app.post("/api/app/formula-match/next")
+def api_app_formula_match_next(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(next_formula_item(body.session_id))
+
+
+@app.post("/api/app/formula-match/show-answer")
+def api_app_formula_match_show_answer(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return _app_formula_response(show_formula_answer(body.session_id))
+
+
+@app.post("/api/app/formula-match/self-check")
+def api_app_formula_match_self_check(body: FormulaDrillIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    if body.self_correct is None:
+        raise HTTPException(400, "请勾选默写是否正确")
+    return _app_formula_response(formula_self_check(body.session_id, bool(body.self_correct)))
+
+
+@app.get("/api/app/formula-memory")
+def api_app_formula_memory(user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    payload = formula_memory_report(_app_formula_student(user))
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.get("/api/app/today")
+def api_app_today(user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import today_plan
+
+    _require_member(user)
+    payload = today_plan(_app_formula_student(user))
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.post("/api/app/today/done")
+def api_app_today_done(body: TodayDoneIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import mark_today_done
+
+    _require_member(user)
+    return JSONResponse(mark_today_done(_app_formula_student(user), body.task_id))
+
+
+@app.get("/api/app/learning-profile")
+def api_app_learning_profile(user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import profile_payload
+
+    _require_member(user)
+    return JSONResponse(profile_payload(_app_formula_student(user)))
+
+
+@app.get("/api/app/wrong-book")
+def api_app_wrong_book(user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import wrong_book_payload
+
+    _require_member(user)
+    payload = wrong_book_payload(_app_formula_student(user))
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.post("/api/app/wrong-book/review")
+def api_app_wrong_book_review(body: WrongReviewIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    body.student_id = _app_formula_student(user)
+    return api_wrong_book_review(body)
+
+
+@app.post("/api/app/paper-study/start")
+def api_app_paper_study_start(body: PaperStudyIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    body.student_id = _app_formula_student(user)
+    return api_paper_study_start(body)
+
+
+@app.get("/api/app/weekly")
+def api_app_weekly(user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import weekly_report
+
+    _require_member(user)
+    return JSONResponse(weekly_report(_app_formula_student(user)))
+
+
+@app.get("/formulas", response_class=HTMLResponse)
+def formulas_page() -> str:
+    return formulas_page_html()
+
+
+@app.get("/api/formulas/semesters")
+def api_formula_semesters() -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        rows = list_formula_semesters()
+        if not rows:
+            seed_formula_library()
+            rows = list_formula_semesters()
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse({"ok": True, "semesters": rows})
+
+
+@app.get("/api/formulas/categories")
+def api_formula_categories(semester: str = "") -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        rows = list_formula_categories(semester)
+        if not rows:
+            seed_formula_library()
+            rows = list_formula_categories(semester)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse({"ok": True, "semester": semester, "categories": rows})
+
+
+@app.get("/api/formulas")
+def api_formulas(semester: str = "", category: str = "") -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        rows = list_formulas(semester, category)
+        if not rows and not (semester or "").strip() and not (category or "").strip():
+            seed_formula_library()
+            rows = list_formulas(semester, category)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse({"ok": True, "semester": semester, "category": category, "formulas": rows})
+
+
+@app.post("/api/formulas/seed")
+def api_seed_formulas() -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        result = seed_formula_library()
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse(result)
+
+
 @app.get("/practice")
 def practice_page():
     return HTMLResponse(practice_page_html())
@@ -3582,6 +4359,7 @@ def practice_page():
 class PracticeStartIn(BaseModel):
     code: str = ""
     session_id: str = ""
+    student_id: str = ""
 
 
 class PracticeAnswerIn(BaseModel):
@@ -3613,7 +4391,7 @@ def api_practice_knowledge_points() -> JSONResponse:
 def api_practice_start(body: PracticeStartIn) -> JSONResponse:
     _practice_bank_or_503()
     try:
-        payload = practice_start(body.code, body.session_id)
+        payload = practice_start(body.code, body.session_id, body.student_id)
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
     return _practice_payload(payload)
@@ -3651,6 +4429,36 @@ def api_practice_explain(session_id: str) -> JSONResponse:
     return _practice_payload(payload)
 
 
+@app.post("/api/practice/session/{session_id}/step")
+def api_practice_step(session_id: str, body: PracticeAnswerIn) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_step(session_id, body.answer)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.post("/api/practice/session/{session_id}/variant")
+def api_practice_variant(session_id: str) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_start_variant(session_id)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
+@app.post("/api/practice/session/{session_id}/variant-check")
+def api_practice_variant_check(session_id: str, body: PracticeAnswerIn) -> JSONResponse:
+    _practice_bank_or_503()
+    try:
+        payload = practice_check_variant(session_id, body.answer)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _practice_payload(payload)
+
+
 @app.post("/api/practice/session/{session_id}/next")
 def api_practice_next(session_id: str) -> JSONResponse:
     _practice_bank_or_503()
@@ -3677,14 +4485,32 @@ def daily_page() -> str:
 
 
 class DailyAnswerIn(BaseModel):
+    session_id: str = ""
     question_id: str = ""
     answer: str = ""
 
 
-def _daily_or_503() -> dict:
+class DailyStartIn(BaseModel):
+    count: int = 1
+    session_id: str = ""
+    student_id: str = ""
+    question_ids: list[str] = []
+    review_item_id: str = ""
+
+
+class DailySessionIn(BaseModel):
+    session_id: str = ""
+
+
+def _daily_or_503(session_id: str = "") -> dict:
     if not exam_bank_configured():
         raise HTTPException(503, "未配置 Supabase 题库。")
     try:
+        sid = (session_id or "").strip()
+        if sid:
+            payload = get_daily_session(sid)
+            if payload:
+                return payload
         return load_daily()
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
@@ -3720,39 +4546,72 @@ def _attach_daily_html(payload: dict) -> dict:
 
 
 @app.get("/api/daily")
-def api_daily() -> JSONResponse:
-    return JSONResponse(_daily_or_503())
+def api_daily(session_id: str = "") -> JSONResponse:
+    return JSONResponse(_daily_or_503(session_id))
+
+
+@app.post("/api/daily/start")
+def api_daily_start(body: DailyStartIn) -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        payload = start_daily_round(
+            body.count,
+            body.session_id,
+            body.student_id,
+            body.question_ids,
+            body.review_item_id,
+        )
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "开始失败"))
+    return JSONResponse(payload)
+
+
+@app.post("/api/daily/next")
+def api_daily_next(body: DailySessionIn) -> JSONResponse:
+    payload = next_daily_question(body.session_id)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能进入下一题"))
+    return JSONResponse(payload)
 
 
 @app.get("/api/daily/hint")
-def api_daily_hint(question_id: str, level: int = 1) -> JSONResponse:
-    question = load_daily_question(question_id)
-    if not question:
-        raise HTTPException(404, "这不是今天的题目")
-    daily = load_daily()
-    text = hint_text(
-        question,
-        max(1, min(3, level)),
-        daily.get("knowledge") or {},
-        str((daily.get("watch") or {}).get("caption") or ""),
-    )
-    return JSONResponse({"ok": True, "level": level, "hint": text})
+def api_daily_hint(session_id: str, question_id: str, level: int = 1) -> JSONResponse:
+    payload = daily_hint(session_id, question_id)
+    if not payload.get("ok"):
+        raise HTTPException(404, str(payload.get("message") or "这不是当前这道题"))
+    return JSONResponse(payload)
 
 
 @app.post("/api/daily/check")
 def api_daily_check(body: DailyAnswerIn) -> JSONResponse:
-    question = load_daily_question(body.question_id)
-    if not question:
-        raise HTTPException(404, "这不是今天的题目")
-    result = check_answer(question, body.answer)
-    return JSONResponse({"ok": True, **result})
+    payload = daily_check(body.session_id, body.question_id, body.answer)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "提交失败"))
+    return JSONResponse(payload)
+
+
+@app.post("/api/daily/step")
+def api_daily_step(body: DailyAnswerIn) -> JSONResponse:
+    payload = daily_step(body.session_id, body.question_id, body.answer)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "这一步提交失败"))
+    return JSONResponse(payload)
 
 
 @app.post("/api/daily/variant")
 def api_daily_variant(body: DailyAnswerIn) -> JSONResponse:
-    question = load_daily_question(body.question_id)
+    ready = daily_variant_ready(body.session_id, body.question_id)
+    if not ready.get("ok"):
+        raise HTTPException(400, str(ready.get("message") or "先做完原题，再做变式。"))
+    existing = cached_session_variant(body.session_id, body.question_id)
+    if existing and existing.get("supported"):
+        return JSONResponse({"ok": True, **public_variant(existing)})
+    question = load_daily_question(body.session_id, body.question_id)
     if not question:
-        raise HTTPException(404, "这不是今天的题目")
+        raise HTTPException(404, "这不是当前这道题")
     try:
         variant = variant_question(question)
     except Exception as exc:
@@ -3760,23 +4619,27 @@ def api_daily_variant(body: DailyAnswerIn) -> JSONResponse:
     if variant.get("supported"):
         saved = dict(variant)
         saved["type_code"] = question.get("type_code") or ""
-        remember_variant(body.question_id, saved)
-    return JSONResponse({"ok": True, **public_variant(variant)})
+        remember_session_variant(body.session_id, body.question_id, saved)
+        return JSONResponse({"ok": True, **public_variant(saved)})
+    failed = daily_variant_failed(body.session_id, body.question_id)
+    return JSONResponse(
+        {
+            "ok": True,
+            **public_variant(variant),
+            "coach": failed.get("coach"),
+            "progress": failed.get("progress"),
+            "session_id": failed.get("session_id"),
+            "ended": failed.get("ended"),
+        }
+    )
 
 
 @app.post("/api/daily/variant-check")
 def api_daily_variant_check(body: DailyAnswerIn) -> JSONResponse:
-    variant = cached_variant(body.question_id)
-    if not variant:
-        raise HTTPException(404, "请先生成今天的变式")
-    result = check_answer(
-        {
-            "type_code": variant.get("type_code") or "solution",
-            "answer_md": variant.get("answer") or variant.get("answer_md") or "",
-        },
-        body.answer,
-    )
-    return JSONResponse({"ok": True, **result})
+    payload = daily_variant_check(body.session_id, body.question_id, body.answer)
+    if not payload.get("ok"):
+        raise HTTPException(404, str(payload.get("message") or "请先生成这道题的变式"))
+    return JSONResponse(payload)
 
 
 @app.get("/api/exam-bank/knowledge-points")
@@ -3991,16 +4854,26 @@ def _grade_report_payload(
     ocr_text: str = "",
     persist_error: str = "",
     sheet_id: str = "",
+    student_id: str = "",
+    questions: list | None = None,
 ) -> dict:
     from word_math_md.answer_display import attach_answer_html
+    from word_math_md.learning_store import record_sheet
 
     attach_answer_html(report)
+    lookup = {
+        str(item.get("id") or ""): item
+        for item in (questions or [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    recorded = record_sheet(student_id, list(report.get("items") or []), lookup)
     payload = {
         "ok": True,
         "ocr_engine": ocr_engine,
         "ocr_text": ocr_text,
         "persist_error": persist_error,
         "sheet_id": sheet_id,
+        "remediation": recorded.get("remediation") or [],
         **report,
     }
     return payload
@@ -4097,6 +4970,8 @@ async def api_grade_sheet(
             ocr_text=ocr.get("ocr_text") or "",
             persist_error=persist_error,
             sheet_id=sheet_id,
+            student_id=student_name,
+            questions=questions,
         )
     )
 
@@ -4151,6 +5026,8 @@ async def api_grade_sheet_v2(
             ocr_text=ocr.get("ocr_text") or "",
             persist_error=persist_error,
             sheet_id=sheet_id,
+            student_id=student_name,
+            questions=questions,
         )
     )
 
@@ -4185,6 +5062,8 @@ def api_regrade_sheet(paper_id: str, body: RegradeSheetIn) -> JSONResponse:
             ocr_engine="manual",
             persist_error=persist_error,
             sheet_id=sheet_id,
+            student_id=body.student_name,
+            questions=paper.get("questions") or [],
         )
     )
 
@@ -4548,28 +5427,69 @@ async def api_app_grade_sheet(
             ocr_text=ocr.get("ocr_text") or "",
             persist_error=persist_error,
             sheet_id=sheet_id,
+            student_id=str(user.get("id") or name),
+            questions=questions,
         )
     )
 
 
 @app.get("/api/app/daily")
-def api_app_daily(user: dict = Depends(_app_user)) -> JSONResponse:
+def api_app_daily(session_id: str = "", user: dict = Depends(_app_user)) -> JSONResponse:
     _require_member(user)
-    payload = dict(_daily_or_503())
+    payload = dict(_daily_or_503(session_id))
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.post("/api/app/daily/start")
+def api_app_daily_start(body: DailyStartIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        payload = start_daily_round(
+            body.count,
+            body.session_id,
+            str(user.get("id") or body.student_id),
+            body.question_ids,
+            body.review_item_id,
+        )
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "开始失败"))
+    payload = dict(payload)
+    payload["katex"] = app_runtime_config()["katex"]
+    return JSONResponse(payload)
+
+
+@app.post("/api/app/daily/next")
+def api_app_daily_next(body: DailySessionIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    payload = next_daily_question(body.session_id)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能进入下一题"))
+    payload = dict(payload)
     payload["katex"] = app_runtime_config()["katex"]
     return JSONResponse(payload)
 
 
 @app.get("/api/app/daily/hint")
-def api_app_daily_hint(question_id: str, level: int = 1, user: dict = Depends(_app_user)) -> JSONResponse:
+def api_app_daily_hint(session_id: str, question_id: str, level: int = 1, user: dict = Depends(_app_user)) -> JSONResponse:
     _require_member(user)
-    return api_daily_hint(question_id, level)
+    return api_daily_hint(session_id, question_id, level)
 
 
 @app.post("/api/app/daily/check")
 def api_app_daily_check(body: DailyAnswerIn, user: dict = Depends(_app_user)) -> JSONResponse:
     _require_member(user)
     return api_daily_check(body)
+
+
+@app.post("/api/app/daily/step")
+def api_app_daily_step(body: DailyAnswerIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_daily_step(body)
 
 
 @app.post("/api/app/daily/variant")
@@ -4605,6 +5525,7 @@ def api_app_practice_knowledge_points(user: dict = Depends(_app_user)) -> JSONRe
 @app.post("/api/app/practice/start")
 def api_app_practice_start(body: PracticeStartIn, user: dict = Depends(_app_user)) -> JSONResponse:
     _require_member(user)
+    body.student_id = str(user.get("id") or "")
     return api_practice_start(body)
 
 
@@ -4628,6 +5549,32 @@ def api_app_practice_submit(
 def api_app_practice_explain(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
     _require_member(user)
     return api_practice_explain(session_id)
+
+
+@app.post("/api/app/practice/session/{session_id}/step")
+def api_app_practice_step(
+    session_id: str,
+    body: PracticeAnswerIn,
+    user: dict = Depends(_app_user),
+) -> JSONResponse:
+    _require_member(user)
+    return api_practice_step(session_id, body)
+
+
+@app.post("/api/app/practice/session/{session_id}/variant")
+def api_app_practice_variant(session_id: str, user: dict = Depends(_app_user)) -> JSONResponse:
+    _require_member(user)
+    return api_practice_variant(session_id)
+
+
+@app.post("/api/app/practice/session/{session_id}/variant-check")
+def api_app_practice_variant_check(
+    session_id: str,
+    body: PracticeAnswerIn,
+    user: dict = Depends(_app_user),
+) -> JSONResponse:
+    _require_member(user)
+    return api_practice_variant_check(session_id, body)
 
 
 @app.post("/api/app/practice/session/{session_id}/next")

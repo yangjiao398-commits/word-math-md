@@ -30,6 +30,25 @@ PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 IMG_SRC_RE = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.I)
 _SMS_CODES: dict[str, tuple[str, float]] = {}
+_AUTH_TTL = 60.0
+_USER_MEMO: dict[str, tuple[float, dict[str, Any]]] = {}
+_MEMBER_MEMO: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _memo_get(store: dict[str, tuple[float, dict[str, Any]]], key: str) -> dict[str, Any] | None:
+    hit = store.get(key)
+    if not hit:
+        return None
+    stamped, value = hit
+    if time.time() - stamped > _AUTH_TTL:
+        store.pop(key, None)
+        return None
+    return dict(value)
+
+
+def _memo_put(store: dict[str, tuple[float, dict[str, Any]]], key: str, value: dict[str, Any]) -> dict[str, Any]:
+    store[key] = (time.time(), dict(value))
+    return dict(value)
 
 
 def app_public_origin() -> str:
@@ -249,6 +268,9 @@ def upsert_user_by_phone(phone: str, *, consent: dict[str, Any] | None = None) -
 
 
 def get_membership(user_id: str) -> dict[str, Any]:
+    cached = _memo_get(_MEMBER_MEMO, user_id)
+    if cached is not None:
+        return cached
     client = _client()
     res = (
         client.table("app_memberships")
@@ -267,12 +289,16 @@ def get_membership(user_id: str) -> dict[str, Any]:
             active = exp > datetime.now(timezone.utc)
         except ValueError:
             active = False
-    return {
-        "plan": row.get("plan") or "",
-        "status": "active" if active else (row.get("status") or "none"),
-        "expires_at": expires,
-        "entitled": active,
-    }
+    return _memo_put(
+        _MEMBER_MEMO,
+        user_id,
+        {
+            "plan": row.get("plan") or "",
+            "status": "active" if active else (row.get("status") or "none"),
+            "expires_at": expires,
+            "entitled": active,
+        },
+    )
 
 
 def public_user(user: dict[str, Any]) -> dict[str, Any]:
@@ -311,6 +337,9 @@ def login_with_sms(
 def load_user(user_id: str) -> dict[str, Any]:
     if not UUID_RE.match(user_id or ""):
         raise ValueError("无效用户")
+    cached = _memo_get(_USER_MEMO, user_id)
+    if cached is not None:
+        return cached
     client = _client()
     res = (
         client.table("app_users")
@@ -321,7 +350,7 @@ def load_user(user_id: str) -> dict[str, Any]:
     )
     if not res.data:
         raise ValueError("用户不存在")
-    return res.data
+    return _memo_put(_USER_MEMO, user_id, res.data)
 
 
 def register_device(user_id: str, body: dict[str, Any]) -> dict[str, Any]:

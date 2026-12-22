@@ -516,6 +516,43 @@ def test_save_deepseek_animation_replaces_the_saved_scene(monkeypatch):
     assert "deepseek-animation/scene" in lessons[question_id]["href"]
 
 
+def test_supabase_client_is_reused_on_one_thread_and_not_shared(monkeypatch):
+    import threading
+
+    from word_math_md import exam_bank
+
+    created = []
+
+    def fake_create(url, key):
+        client = object()
+        created.append(client)
+        return client
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+    monkeypatch.setattr(exam_bank, "_load_env", lambda: None)
+    monkeypatch.setattr("supabase.create_client", fake_create)
+    exam_bank._CLIENT_LOCAL.client = None
+    exam_bank._CLIENT_LOCAL.key = None
+
+    first = exam_bank._client()
+    second = exam_bank._client()
+    assert first is second
+
+    other = []
+
+    def worker():
+        other.append(exam_bank._client())
+        other.append(exam_bank._client())
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert other[0] is other[1]
+    assert other[0] is not first
+    assert len(created) == 2
+
+
 def test_delete_paper_rejects_missing_and_invalid_ids(monkeypatch):
     client = _FakeClient({"papers": []})
     monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)

@@ -64,6 +64,8 @@ def _patch(monkeypatch, tmp_path: Path, ids: list[str] | None = None) -> None:
         "get_questions_by_ids",
         lambda question_ids: [bank[qid] for qid in question_ids if qid in bank],
     )
+    monkeypatch.setattr("word_math_md.solution_steps._persist_steps", lambda *args, **kwargs: None)
+    monkeypatch.setattr("word_math_md.solution_steps.attach_scenes", lambda question_id, steps: steps)
 
 
 def test_start_hides_the_answer_and_serves_one_question(monkeypatch, tmp_path) -> None:
@@ -91,19 +93,88 @@ def test_next_is_blocked_until_submit_and_round_has_no_repeat(monkeypatch, tmp_p
         qid = current["question"]["id"]
         assert qid not in seen
         seen.append(qid)
-        hidden = kp.explain_current(session_id)
-        assert hidden["ok"] is False
+        hinted = kp.explain_current(session_id)
+        assert hinted["ok"] is True
+        assert "answer_md" not in hinted
+        assert "第 1 步先自己做" not in hinted.get("hint", "")
+        again = kp.explain_current(session_id)
+        assert again["hint_level"] >= hinted["hint_level"]
         answer = _questions()[qid]["answer_md"]
         submitted = kp.submit_answer(session_id, answer)
         assert submitted["result"]["correct"] is True
-        explained = kp.explain_current(session_id)
-        assert explained["ok"] is True
-        assert explained["answer_md"] == answer
+        assert submitted["coach"]["phase"] == "variant"
+        blocked = kp.next_question(session_id)
+        assert blocked["ok"] is False
+        kp._SESSIONS[session_id]["variant"] = {
+            "supported": True,
+            "type_code": _questions()[qid]["type_code"],
+            "answer": answer,
+            "stem_md": "变式",
+            "options": [],
+        }
+        checked = kp.check_variant(session_id, answer)
+        assert checked["coach"]["mastered"] is True
         current = kp.next_question(session_id)
     assert seen == list(dict.fromkeys(seen))
     assert len(seen) == 3
     assert current["summary"]["answered"] == 3
     assert current["summary"]["correct_count"] == 3
+
+
+def test_wrong_answer_shows_solution_steps_without_asking_for_input(monkeypatch, tmp_path) -> None:
+    _patch(monkeypatch, tmp_path, ids=[Q1])
+    started = kp.start_round("1.1")
+    session_id = started["session_id"]
+    hinted = kp.explain_current(session_id)
+    assert hinted["ok"] is True
+    assert "所以选 A" not in hinted.get("hint", "")
+    assert "第 1 步先自己做" not in hinted.get("hint", "")
+    assert "看定义" in hinted.get("hint", "")
+    assert "answer_md" not in hinted
+    later = kp.explain_current(session_id)
+    assert later["hint_level"] == 2
+    assert len(later["hints"]) == 2
+    submitted = kp.submit_answer(session_id, "B")
+    assert submitted["result"]["correct"] is False
+    assert submitted["coach"]["phase"] == "stepping"
+    steps = submitted["coach"]["steps"]
+    assert steps
+    assert steps[0]["reveal"]
+    assert "expect" not in steps[0]
+    assert kp.next_question(session_id)["ok"] is False
+
+
+def test_wrong_variant_reveals_answer_and_allows_next(monkeypatch, tmp_path) -> None:
+    _patch(monkeypatch, tmp_path, ids=[Q1, Q2])
+    started = kp.start_round("1.1")
+    session_id = started["session_id"]
+    first = started["question"]["id"]
+    kp.submit_answer(session_id, _questions()[first]["answer_md"])
+    kp._SESSIONS[session_id]["variant"] = {
+        "supported": True,
+        "type_code": "single_choice",
+        "answer": "B",
+        "stem_md": "变式题干",
+        "analysis_md": "变式分析。",
+        "solution_md": "第一步。\\n\\n变式详解。",
+        "options": [{"label": "A", "content_md": "1"}, {"label": "B", "content_md": "2"}],
+    }
+    hidden = kp.get_session(session_id)
+    assert "answer" not in (hidden.get("variant") or {})
+    assert "solution_md" not in (hidden.get("variant") or {})
+    checked = kp.check_variant(session_id, "A")
+    assert checked["variant_correct"] is False
+    assert checked["coach"]["mastered"] is False
+    assert checked["variant"]["checked"] is True
+    assert checked["variant"]["answer"] == "B"
+    assert "变式分析" in checked["variant"]["analysis_md"]
+    assert "变式详解" in checked["variant"]["solution_md"]
+    assert "\n" in checked["variant"]["solution_md"]
+    assert "\\n" not in checked["variant"]["solution_md"]
+    nxt = kp.next_question(session_id)
+    assert nxt["ok"] is True
+    assert nxt.get("ended") is not True
+    assert nxt["question"]["id"] != first
 
 
 def test_empty_knowledge_point_does_not_start(monkeypatch, tmp_path) -> None:
@@ -118,6 +189,15 @@ def test_one_question_finishes_after_submit(monkeypatch, tmp_path) -> None:
     started = kp.start_round("1.1")
     submitted = kp.submit_answer(started["session_id"], "A")
     assert submitted["progress"]["submitted"] is True
+    assert kp.next_question(started["session_id"])["ok"] is False
+    kp._SESSIONS[started["session_id"]]["variant"] = {
+        "supported": True,
+        "type_code": "single_choice",
+        "answer": "A",
+        "stem_md": "变式",
+        "options": [],
+    }
+    kp.check_variant(started["session_id"], "A")
     finished = kp.next_question(started["session_id"])
     assert finished["ended"] is True
     assert finished["summary"]["answered"] == 1
@@ -129,11 +209,36 @@ def test_deleted_question_is_skipped(monkeypatch, tmp_path) -> None:
     session_id = started["session_id"]
     first = started["question"]["id"]
     kp.submit_answer(session_id, _questions()[first]["answer_md"])
+    kp._SESSIONS[session_id]["coach"]["mastered"] = True
+    kp._SESSIONS[session_id]["coach"]["phase"] = "mastered"
     remaining = Q2 if first == Q1 else Q1
+    kp._QUESTION_CACHE.clear()
     monkeypatch.setattr(kp, "get_questions_by_ids", lambda question_ids: [])
     nxt = kp.next_question(session_id)
     assert nxt["ended"] is True
     assert remaining
+
+
+def test_submit_and_next_reuse_cached_questions(monkeypatch, tmp_path) -> None:
+    _patch(monkeypatch, tmp_path)
+    calls = {"n": 0}
+    bank = _questions()
+
+    def counted(question_ids):
+        calls["n"] += 1
+        return [bank[qid] for qid in question_ids if qid in bank]
+
+    monkeypatch.setattr(kp, "get_questions_by_ids", counted)
+    started = kp.start_round("1.1")
+    after_start = calls["n"]
+    session_id = started["session_id"]
+    first = started["question"]["id"]
+    kp.submit_answer(session_id, bank[first]["answer_md"])
+    kp._SESSIONS[session_id]["coach"]["mastered"] = True
+    kp._SESSIONS[session_id]["coach"]["phase"] = "mastered"
+    kp.next_question(session_id)
+    assert after_start >= 1
+    assert calls["n"] <= after_start + 1
 
 
 def test_resume_keeps_the_same_question(monkeypatch, tmp_path) -> None:
@@ -161,6 +266,9 @@ def test_practice_routes_serve_the_new_page(monkeypatch) -> None:
     page = client.get("/practice")
     assert page.status_code == 200
     assert "一次只出一道" in page.text
+    assert "变式答案" in page.text
+    assert "查看详解" not in page.text
+    assert "提交这一步" not in page.text
     points = client.get("/api/practice/knowledge-points").json()
     assert points["ok"] is True
     assert points["knowledge_points"][0]["question_count"] == 2

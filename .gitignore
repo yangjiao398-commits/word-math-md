@@ -39,6 +39,7 @@ output/
 tmp/
 .debug/
 uploads/
+data/
 *.docx.bak
 clean.docx
 raw.md

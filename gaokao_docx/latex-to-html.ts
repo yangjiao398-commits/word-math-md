@@ -57,7 +57,7 @@ export function unescapeMarkdownLatexArtifacts(input: string): string {
  */
 export function fixBrokenLatex(tex: string): string {
   let s = tex.trim();
-  s = s.replace(/<\/?[^>]+>/g, "");
+  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
   s = s.replace(/\u00a0/g, " ");
 
   // \left{ → \left\{ ；\right} → \right\}
@@ -106,6 +106,7 @@ export function fixBrokenLatex(tex: string): string {
 /** 规范化从 Markdown 读出的 TeX */
 export function normalizeTex(raw: string): string {
   let s = decodeHtmlEntities(raw);
+  s = s.replace(/[\uE000-\uF8FF]/g, "");
   s = normalizeWordMathArtifacts(s);
   s = fixBrokenLatex(s);
   s = s
@@ -128,6 +129,8 @@ export function normalizeTex(raw: string): string {
   s = normalizeWordMathArtifacts(s);
   s = repairSetBuilderNotation(s);
   s = foldPiecewiseArrayToCases(s);
+  // Word 公式末尾残留的 "\ " 会让 KaTeX 报 Unexpected character
+  s = s.replace(/\\[ \t]+$/g, "").replace(/\\$/g, "");
   return s;
 }
 
@@ -278,13 +281,15 @@ function normalizeSetBuilderBody(body: string): string {
     re.lastIndex = last;
   }
   out += b.slice(last);
-  b = out.replace(/\\left\s*\|/g, "\\mid ");
+  b = out.replace(/\\left\s*\|(?=[\s\S]*\\right\s*\.)/g, "\\mid ");
   b = b.replace(/\\right\s*\./g, "");
   return b.trim();
 }
 
 function looksLikeSetBuilder(body: string): boolean {
-  return /\\left\s*\|/.test(body) || /\\mid/.test(body);
+  if (/\\mid/.test(body)) return true;
+  // 集合是 x\left| 条件 \right. ；绝对值是 \left| x \right|，不能当成集合竖线。
+  return /\\left\s*\|[\s\S]*\\right\s*\./.test(body);
 }
 
 function repairSetBuilderNotation(input: string): string {
@@ -300,6 +305,7 @@ function repairSetBuilderNotation(input: string): string {
     /\\left\s*\\?\{\s*\\begin\{array\}\{[lcr]*\}([\s\S]*?)\\end\{array\}\s*\\right\s*\\?\}/g,
     (full, body: string) => {
       if (!looksLikeSetBuilder(body) && /\\\\/.test(body)) return full;
+      if (!looksLikeSetBuilder(body)) return `\\left\\{${body}\\right\\}`;
       return `\\left\\{${normalizeSetBuilderBody(body)}\\right\\}`;
     },
   );
