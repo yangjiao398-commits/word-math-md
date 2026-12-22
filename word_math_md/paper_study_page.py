@@ -138,7 +138,7 @@ PAGE_HTML = r"""<!doctype html>
         });
         (help.courseware || []).forEach(function (item) {
           const a = document.createElement("a");
-          a.href = item.office_view_url || item.public_url || "#";
+          a.href = item.preview_url || item.public_url || "#";
           a.target = "_blank";
           a.textContent = "课件：" + (item.title || item.filename || "知识点课件");
           links.appendChild(a);

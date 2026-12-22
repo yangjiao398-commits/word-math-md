@@ -1,4 +1,4 @@
-/* Browse PPT courseware linked to knowledge-point codes. */
+/* Browse PDF courseware linked to knowledge-point codes. */
 (function () {
   function esc(s) {
     return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -35,9 +35,9 @@
       '<div class="cw-layout">' +
       '<ul class="cw-list" id="cwList"></ul>' +
       '<div class="cw-view">' +
-      '<iframe id="cwFrame" title="PPT 预览" allowfullscreen></iframe>' +
+      '<iframe id="cwFrame" title="PDF 预览"></iframe>' +
       "</div></div>" +
-      '<p class="muted" id="cwViewHint" style="margin:10px 0 0">选择左侧课件在线预览（Office Online）。也可下载到本地用 PowerPoint 打开。</p>' +
+      '<p class="muted" id="cwViewHint" style="margin:10px 0 0">选择左侧课件在线预览 PDF。也可下载 PDF 到本地打开。</p>' +
       '<div class="kp-actions">' +
       '<a id="cwDownload" href="#" target="_blank" rel="noopener">下载当前课件</a>' +
       '<button type="button" class="secondary" id="cwClose">关闭</button>' +
@@ -53,7 +53,7 @@
     const frame = document.getElementById("cwFrame");
     frame.style.cssText = "flex:none;width:100%;height:100%;min-height:0;border:0;border-radius:10px;background:#fff;";
     const view = dlg.querySelector(".cw-view");
-    if (view) view.style.cssText = "height:min(46vh,460px);min-height:240px;overflow:hidden;";
+    if (view) view.style.cssText = "height:min(62vh,640px);min-height:280px;overflow:hidden;";
     const layout = dlg.querySelector(".cw-layout");
     if (layout) layout.style.maxHeight = "none";
     const list = document.getElementById("cwList");
@@ -91,15 +91,15 @@
       if (dl) dl.href = "#";
       return;
     }
-    const view = item.office_view_url || item.public_url || "";
+    const view = item.preview_url || item.public_url || "";
     if (frame) frame.src = view || "about:blank";
     if (dl) {
-      dl.href = item.public_url || "#";
-      dl.textContent = "下载：" + (item.filename || item.title || "课件");
+      dl.href = item.download_url || item.preview_url || item.public_url || "#";
+      dl.textContent = "下载：" + (item.filename || item.title || "课件.pdf");
     }
     if (hint) {
       hint.textContent = view
-        ? "正在通过 Office Online 预览。若无法显示，请用右侧下载链接在本地打开。"
+        ? "正在预览 PDF 课件。若无法显示，请用下方下载链接打开。"
         : "暂无预览地址。";
     }
     document.querySelectorAll(".cw-list li").forEach((li) => {
@@ -127,7 +127,7 @@
     ensureDialog();
     const dlg = document.getElementById("cwDialog");
     const listEl = document.getElementById("cwList");
-    document.getElementById("cwTitle").textContent = title || "知识点 PPT 课件";
+    document.getElementById("cwTitle").textContent = title || "知识点 PDF 课件";
     document.getElementById("cwHint").textContent = "知识点：" + cleaned.join("、");
     listEl.innerHTML = "<li class=\"muted\">加载中…</li>";
     dlg.hidden = false;
@@ -144,7 +144,7 @@
     });
     if (!items.length) {
       listEl.innerHTML =
-        '<li class="muted">这些知识点还没有上传 PPT。请到 <a href="/knowledge">知识点维护</a> 页面上传。</li>';
+        '<li class="muted">这些知识点还没有上传课件。请到 <a href="/knowledge">知识点维护</a> 页面上传 PPT，系统会保存为 PDF。</li>';
       showItem(null);
       return;
     }

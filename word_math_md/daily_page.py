@@ -31,6 +31,7 @@ PAGE_HTML = r"""<!doctype html>
     .status { min-height:1.4em; color:var(--muted); }
     iframe { width:100%; height:280px; border:0; border-radius:12px; background:#fff; }
     a { color:var(--accent); }
+    .formula { margin:8px 0 0; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:#f8fbfa; }
     [hidden] { display:none !important; }
   </style>
 </head>
@@ -53,6 +54,13 @@ PAGE_HTML = r"""<!doctype html>
         <button type="button" class="primary" id="btnStart">开始</button>
         <button type="button" class="secondary" id="btnResume" hidden>继续上次练习</button>
       </div>
+    </section>
+
+    <section class="card" id="warmupCard" hidden>
+      <p class="kicker">先看懂这个知识点</p>
+      <p class="lead" id="warmupReason" style="margin:0 0 8px;"></p>
+      <div id="warmupFormulas"></div>
+      <div class="row" id="warmupAnims"></div>
     </section>
 
     <section class="card" id="doCard" hidden>
@@ -200,11 +208,48 @@ PAGE_HTML = r"""<!doctype html>
     }
 
     function hideRound() {
+      document.getElementById("warmupCard").hidden = true;
       document.getElementById("doCard").hidden = true;
       document.getElementById("stepCard").hidden = true;
       document.getElementById("variantCard").hidden = true;
       document.getElementById("nextCard").hidden = true;
       document.getElementById("doneCard").hidden = true;
+    }
+
+    function showWarmup(help, answering) {
+      const card = document.getElementById("warmupCard");
+      const formulas = (help && help.formulas) || [];
+      const animations = (help && help.animations) || [];
+      if (!answering || (!formulas.length && !animations.length && !(help && help.reason))) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+      document.getElementById("warmupReason").textContent = (help && help.reason) || "先看懂这个知识点，再开始做题。";
+      const holder = document.getElementById("warmupFormulas");
+      holder.textContent = "";
+      formulas.forEach(function (item) {
+        const block = document.createElement("div");
+        block.className = "formula";
+        const title = document.createElement("p");
+        title.className = "kicker";
+        title.textContent = item.title || "公式";
+        const math = document.createElement("div");
+        renderMath(math, item.formula_latex || "");
+        block.appendChild(title);
+        block.appendChild(math);
+        holder.appendChild(block);
+      });
+      const anims = document.getElementById("warmupAnims");
+      anims.textContent = "";
+      animations.forEach(function (item) {
+        const link = document.createElement("a");
+        link.href = item.href || "#";
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = item.title || "看动画";
+        anims.appendChild(link);
+      });
     }
 
     function resetQuestionUi() {
@@ -285,6 +330,7 @@ PAGE_HTML = r"""<!doctype html>
         });
       }
       if (coach.message) statusEl.textContent = coach.message;
+      if (phase !== "answering") document.getElementById("warmupCard").hidden = true;
     }
 
     function applyDaily(data) {
@@ -301,7 +347,7 @@ PAGE_HTML = r"""<!doctype html>
           fetch("/api/today/done", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ student_id: studentId(), task_id: "review" })
+            body: JSON.stringify({ student_id: studentId(), task_id: params.get("task") || "review" })
           }).catch(function () {});
         }
         return;
@@ -329,6 +375,8 @@ PAGE_HTML = r"""<!doctype html>
       const reason = data.reason === "recent_miss" ? "按最近错过的知识点选出。" : "按今天的日期从已标注知识点的题目里选出。";
       statusEl.textContent = data.message || ((data.day || "") + " · " + reason);
       const help = data.help || {};
+      const answering = ((data.coach || {}).phase || "answering") === "answering";
+      showWarmup(help, answering);
       if (help.reason || (help.formulas || []).length) {
         statusEl.textContent = (help.reason || statusEl.textContent) + ((help.formulas || []).length ? " 先看公式：" + help.formulas.map(function (item) { return item.title || ""; }).filter(Boolean).join("、") : "");
       }
@@ -350,7 +398,7 @@ PAGE_HTML = r"""<!doctype html>
     }
 
     async function loadDaily() {
-      if (params.get("today") === "1") {
+      if (params.get("today") === "1" || params.get("count") || params.get("qid") || params.get("code")) {
         const count = Number(params.get("count") || 1);
         document.getElementById("countInput").value = String(count);
         await startRound(false);
@@ -375,7 +423,13 @@ PAGE_HTML = r"""<!doctype html>
       const res = await fetch("/api/daily/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ count: count, session_id: resume ? saved : "", student_id: studentId() }),
+        body: JSON.stringify({
+          count: params.get("qid") ? 1 : count,
+          session_id: resume ? saved : "",
+          student_id: studentId(),
+          question_ids: params.get("qid") ? [params.get("qid")] : [],
+          knowledge_code: params.get("code") || ""
+        }),
       });
       const data = await readJson(res);
       if (!res.ok || !data.ok) throw new Error(data.message || data.detail || "开始失败");

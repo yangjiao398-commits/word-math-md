@@ -271,7 +271,7 @@ def start_round(code: str, resume_session_id: str = "", student_id: str = "") ->
         meta = _point_meta(wanted)
         from word_math_md.learning_store import hint_policy
 
-        formula_first = hint_policy(student_id, wanted) == "strong"
+        formula_first = True
         session = {
             "id": str(uuid.uuid4()),
             "code": wanted,
@@ -291,11 +291,15 @@ def start_round(code: str, resume_session_id: str = "", student_id: str = "") ->
         }
         _SESSIONS[session["id"]] = session
         payload = _payload(session)
-        if formula_first:
-            payload["message"] = "这个知识点的公式还需要先确认。建议先做知识点对应公式，再开始刷题。"
-            from word_math_md.learning_store import help_for_knowledge
+        from word_math_md.learning_store import help_for_knowledge, hint_policy as _hint_policy
 
-            payload["help"] = help_for_knowledge(wanted)
+        payload["help"] = help_for_knowledge(wanted)
+        if _hint_policy(student_id, wanted) == "strong":
+            payload["message"] = "这个知识点的公式还需要先确认。先看公式或动画，再开始做题。"
+            payload["help"]["reason"] = payload["message"]
+        else:
+            payload["message"] = "先看懂这个知识点，再开始做题。"
+        session["help"] = payload["help"]
         _save_store()
         return payload
 
@@ -343,6 +347,10 @@ def submit_answer(session_id: str, answer: str) -> dict[str, Any]:
         steps = _steps(session)
         after_original(coach, steps, bool(result.get("correct")))
         independent = bool(result.get("correct")) and int(coach.get("hint_level") or 0) == 0
+        if result.get("correct") and independent:
+            coach["message"] = "这题没有看提示，也没有看详解。你是自己做对的。下面做一道变式。"
+        elif result.get("correct"):
+            coach["message"] = "这题做对了。下次可以试着先不看提示。下面做一道变式。"
         if result.get("correct"):
             session["consecutive_wrong"] = 0
             session["difficulty"] = "试卷"

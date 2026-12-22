@@ -362,13 +362,35 @@ def courseware_for_knowledge(code: str) -> list[dict[str, Any]]:
         return []
 
 
+def animations_for_knowledge(code: str) -> list[dict[str, Any]]:
+    wanted = (code or "").strip()
+    if not wanted:
+        return []
+    path = Path(__file__).resolve().parent / "static" / "scenes" / "plane-lessons.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    rows = data.get(wanted) if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    out = []
+    for item in rows:
+        if isinstance(item, dict) and item.get("href"):
+            out.append({"title": item.get("title") or "动画演示", "href": item.get("href")})
+    return out
+
+
 def help_for_knowledge(code: str) -> dict[str, Any]:
     return {
         "knowledge_code": code,
         "knowledge_label": knowledge_label(code),
         "formulas": formulas_for_knowledge(code, 3),
         "courseware": courseware_for_knowledge(code),
+        "animations": animations_for_knowledge(code),
         "formula_match": True,
+        "warmup": True,
+        "reason": "先看懂这个知识点，再开始做题。",
     }
 
 
@@ -685,6 +707,144 @@ def learning_dashboard(student_id: str) -> dict[str, Any]:
     }
 
 
+def _today_saved(bucket: dict[str, Any], day: str) -> dict[str, Any]:
+    saved = bucket.get("today") if isinstance(bucket.get("today"), dict) else {}
+    if saved.get("day") != day:
+        return {"day": day, "done": [], "choice": "review", "goal": ""}
+    return {
+        "day": day,
+        "done": list(saved.get("done") or []),
+        "choice": str(saved.get("choice") or "review"),
+        "goal": str(saved.get("goal") or ""),
+        "tasks": saved.get("tasks") or [],
+    }
+
+
+def _today_events(bucket: dict[str, Any], day: str) -> list[dict[str, Any]]:
+    rows = []
+    for item in bucket.get("events") or []:
+        if _event_day(str(item.get("at") or "")) == day:
+            rows.append(item)
+    return rows
+
+
+def _default_goal(pending_wrong: int) -> str:
+    return "clear1" if pending_wrong else "independent3"
+
+
+def today_goal_payload(student_id: str, goal_id: str = "") -> dict[str, Any]:
+    key = student_key(student_id)
+    day = today_key()
+    with _LOCK:
+        bucket = _student(key)
+        saved = _today_saved(bucket, day)
+        pending = [item for item in (bucket.get("wrong_book") or []) if item.get("status") != "cleared"]
+        events = _today_events(bucket, day)
+        cleared_today = [
+            item
+            for item in (bucket.get("wrong_book") or [])
+            if item.get("status") == "cleared" and _event_day(str(item.get("cleared_at") or "")) == day
+        ]
+    wanted = (goal_id or saved.get("goal") or _default_goal(len(pending))).strip()
+    if wanted not in {"independent3", "clear1"}:
+        wanted = _default_goal(len(pending))
+    independent = sum(1 for item in events if item.get("kind") == "question" and item.get("independent"))
+    if wanted == "clear1":
+        progress = len(cleared_today)
+        target = 1
+        title = "今天拿掉 1 道错题"
+        detail = "独立重做通过 1 道错题，就算完成今天的小目标。"
+    else:
+        progress = independent
+        target = 3
+        title = "今天独立做对 3 道"
+        detail = "不看提示、不看详解，自己做对 3 道题。"
+    done = progress >= target
+    return {
+        "id": wanted,
+        "title": title,
+        "detail": detail,
+        "progress": min(progress, target),
+        "target": target,
+        "done": done,
+        "message": "今天的小目标完成了。" if done else f"已完成 {min(progress, target)} / {target}。",
+        "options": [
+            {"id": "independent3", "title": "今天独立做对 3 道"},
+            {"id": "clear1", "title": "今天拿掉 1 道错题"},
+        ],
+    }
+
+
+def _third_task(choice: str, wrong: dict[str, Any] | None, practice_code: str, weak_code: str) -> dict[str, Any]:
+    wanted = choice if choice in {"review", "practice", "formula"} else "review"
+    if wanted == "practice":
+        code = practice_code or weak_code
+        return {
+            "id": "review",
+            "order": 3,
+            "title": "补一个还没练熟的知识点",
+            "detail": knowledge_label(code) if code else "先做 3 道每日一题。",
+            "kind": "practice" if code else "daily",
+            "knowledge_code": code,
+            "count": 3,
+            "href": f"/practice?today=1&task=review&code={code}" if code else "/daily?today=1&task=review&count=3",
+            "choice": "practice",
+        }
+    if wanted == "formula":
+        code = weak_code or practice_code
+        return {
+            "id": "review",
+            "order": 3,
+            "title": "再默写 3 条公式",
+            "detail": knowledge_label(code) if code else "再完成本学期公式默写",
+            "kind": "formula_dictation",
+            "knowledge_code": code,
+            "knowledge_codes": [code] if code else [],
+            "count": 3,
+            "href": "/formula-daily?today=1&task=review&type=dictation&count=3" + (f"&codes={code}" if code else ""),
+            "choice": "formula",
+        }
+    return {
+        "id": "review",
+        "order": 3,
+        "title": "最后回看 1 道错题",
+        "detail": (
+            f"{wrong.get('knowledge_label') or '错题'} · 当时作答 {wrong.get('student_answer') or '（空）'}"
+            if wrong
+            else "今天还没有待巩固的错题，可先做 1 道每日一题。"
+        ),
+        "kind": "wrong_review" if wrong else "daily",
+        "item_id": (wrong or {}).get("id") or "",
+        "question_id": (wrong or {}).get("question_id") or "",
+        "href": (
+            f"/wrong-book?today=1&task=review&item={wrong.get('id')}"
+            if wrong
+            else "/daily?today=1&task=review&count=1"
+        ),
+        "choice": "review",
+    }
+
+
+def today_choices(wrong: dict[str, Any] | None, practice_code: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "review",
+            "title": "回看 1 道错题",
+            "detail": "把一道错题拿回来。" if wrong else "今天没有待巩固错题，可先做 1 道题。",
+        },
+        {
+            "id": "practice",
+            "title": "补一个知识点",
+            "detail": knowledge_label(practice_code) if practice_code else "选一个还没练熟的知识点。",
+        },
+        {
+            "id": "formula",
+            "title": "再默写 3 条公式",
+            "detail": "用默写把公式再确认一遍。",
+        },
+    ]
+
+
 def today_plan(student_id: str) -> dict[str, Any]:
     key = student_key(student_id)
     day = today_key()
@@ -704,6 +864,14 @@ def today_plan(student_id: str) -> dict[str, Any]:
     practice_code = practice_code_for_today(weak_code)
     questions = questions_for_knowledge(practice_code, 3, easy_first=True) if practice_code else []
     wrong = _yesterday_wrong(key)
+    dashboard = learning_dashboard(key)
+    suggest_code = str((dashboard.get("balance") or {}).get("suggest_code") or practice_code or "")
+    with _LOCK:
+        bucket = _student(key)
+        saved = _today_saved(bucket, day)
+        done = list(saved.get("done") or [])
+        choice = str(saved.get("choice") or "review")
+        goal_id = str(saved.get("goal") or "")
     tasks = [
         {
             "id": "formula",
@@ -714,7 +882,7 @@ def today_plan(student_id: str) -> dict[str, Any]:
             "knowledge_code": weak_code,
             "knowledge_codes": [weak_code] if weak_code else [],
             "count": 3,
-            "href": "/formula-daily?today=1&type=dictation&count=3"
+            "href": "/formula-daily?today=1&task=formula&type=dictation&count=3"
             + (f"&codes={weak_code}" if weak_code else ""),
         },
         {
@@ -730,46 +898,92 @@ def today_plan(student_id: str) -> dict[str, Any]:
             "knowledge_code": practice_code,
             "count": 3,
             "question_ids": [item.get("id") for item in questions if item.get("id")],
-            "href": f"/practice?today=1&code={practice_code}" if practice_code else "/daily?today=1&count=3",
+            "href": f"/practice?today=1&task=practice&code={practice_code}" if practice_code else "/daily?today=1&task=practice&count=3",
         },
-        {
-            "id": "review",
-            "order": 3,
-            "title": "最后回看 1 道错题",
-            "detail": (
-                f"{wrong.get('knowledge_label') or '错题'} · 当时作答 {wrong.get('student_answer') or '（空）'}"
-                if wrong
-                else "今天还没有待巩固的错题，可先做 1 道每日一题。"
-            ),
-            "kind": "wrong_review" if wrong else "daily",
-            "item_id": (wrong or {}).get("id") or "",
-            "question_id": (wrong or {}).get("question_id") or "",
-            "href": (
-                f"/wrong-book?today=1&item={wrong.get('id')}"
-                if wrong
-                else "/daily?today=1&count=1"
-            ),
-        },
+        _third_task(choice, wrong, suggest_code or practice_code, weak_code),
     ]
     with _LOCK:
         bucket = _student(key)
-        saved = bucket.get("today") if isinstance(bucket.get("today"), dict) else {}
-        done = list(saved.get("done") or []) if saved.get("day") == day else []
-        bucket["today"] = {"day": day, "done": done, "tasks": tasks}
+        saved = _today_saved(bucket, day)
+        done = list(saved.get("done") or [])
+        choice = str(saved.get("choice") or "review")
+        goal_id = str(saved.get("goal") or "")
+        bucket["today"] = {"day": day, "done": done, "tasks": tasks, "choice": choice, "goal": goal_id}
         _save()
+        events = _today_events(bucket, day)
+        independent_today = sum(1 for item in events if item.get("kind") == "question" and item.get("independent"))
+        cleared_today = sum(1 for item in events if item.get("kind") == "wrong_cleared")
     for task in tasks:
         task["done"] = task["id"] in done
     current = next((task for task in tasks if not task["done"]), None)
+    goal = today_goal_payload(key, goal_id)
+    done_count = sum(1 for task in tasks if task["done"])
+    completion = None
+    if done_count >= 3:
+        completion = {
+            "done": True,
+            "message": "今天的 3 件事做完了。",
+            "independent_today": independent_today,
+            "cleared_today": cleared_today,
+            "goal_done": bool(goal.get("done")),
+            "tomorrow": (dashboard.get("balance") or {}).get("suggest_label") or "",
+        }
     return {
         "ok": True,
         "day": day,
         "student_id": key,
         "tasks": tasks,
         "current": current,
-        "done_count": sum(1 for task in tasks if task["done"]),
-        "message": "按顺序做完今天的 3 件事即可。",
-        "dashboard": learning_dashboard(key),
+        "done_count": done_count,
+        "message": "前两件按顺序完成，第三件可以自己选。",
+        "dashboard": dashboard,
+        "goal": goal,
+        "choices": today_choices(wrong, suggest_code or practice_code),
+        "choice": choice,
+        "completion": completion,
+        "quick_starts": [
+            {"id": "formula", "title": "默写 3 条公式", "href": "/formula-daily?type=dictation&count=3"},
+            {"id": "daily", "title": "只做 1 道题", "href": "/daily?count=1"},
+        ],
     }
+
+
+def choose_today_task(student_id: str, choice: str) -> dict[str, Any]:
+    wanted = (choice or "").strip()
+    if wanted not in {"review", "practice", "formula"}:
+        return {"ok": False, "message": "请选择今天的第三件事。"}
+    day = today_key()
+    with _LOCK:
+        bucket = _student(student_id)
+        saved = _today_saved(bucket, day)
+        if "review" in (saved.get("done") or []):
+            return {"ok": False, "message": "第三件事已经完成，不能再改。"}
+        bucket["today"] = {
+            "day": day,
+            "done": list(saved.get("done") or []),
+            "choice": wanted,
+            "goal": str(saved.get("goal") or ""),
+        }
+        _save()
+    return today_plan(student_id)
+
+
+def set_today_goal(student_id: str, goal_id: str) -> dict[str, Any]:
+    wanted = (goal_id or "").strip()
+    if wanted not in {"independent3", "clear1"}:
+        return {"ok": False, "message": "请选择今天的小目标。"}
+    day = today_key()
+    with _LOCK:
+        bucket = _student(student_id)
+        saved = _today_saved(bucket, day)
+        bucket["today"] = {
+            "day": day,
+            "done": list(saved.get("done") or []),
+            "choice": str(saved.get("choice") or "review"),
+            "goal": wanted,
+        }
+        _save()
+    return today_plan(student_id)
 
 
 def mark_today_done(student_id: str, task_id: str) -> dict[str, Any]:
@@ -777,11 +991,16 @@ def mark_today_done(student_id: str, task_id: str) -> dict[str, Any]:
     day = today_key()
     with _LOCK:
         bucket = _student(student_id)
-        saved = bucket.get("today") if isinstance(bucket.get("today"), dict) else {}
-        done = list(saved.get("done") or []) if saved.get("day") == day else []
+        saved = _today_saved(bucket, day)
+        done = list(saved.get("done") or [])
         if wanted and wanted not in done:
             done.append(wanted)
-        bucket["today"] = {"day": day, "done": done}
+        bucket["today"] = {
+            "day": day,
+            "done": done,
+            "choice": str(saved.get("choice") or "review"),
+            "goal": str(saved.get("goal") or ""),
+        }
         _save()
     return today_plan(student_id)
 
@@ -855,5 +1074,50 @@ def weekly_report(student_id: str) -> dict[str, Any]:
             f"公式还不稳的知识点 {len(weak_formulas)} 个",
             f"看完详解才会的题 {len(needed_solution)} 道",
             f"错题已重做通过 {len(cleared)} 道",
+        ],
+    }
+
+
+def student_weekly_report(student_id: str) -> dict[str, Any]:
+    parent = weekly_report(student_id)
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    with _LOCK:
+        bucket = _student(student_id)
+        events = []
+        for item in bucket.get("events") or []:
+            stamp = str(item.get("at") or "")
+            try:
+                when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except Exception:
+                continue
+            if when >= since:
+                events.append(item)
+        knowledge_rows = [dict(row) for row in (bucket.get("knowledge") or {}).values()]
+    independent = sum(1 for item in events if item.get("kind") == "question" and item.get("independent"))
+    improved = []
+    for row in knowledge_rows:
+        code = str(row.get("code") or "")
+        if not code or code == "unknown":
+            continue
+        if _knowledge_status(row) == "较稳":
+            improved.append({"code": code, "label": row.get("label") or knowledge_label(code), "status": "较稳"})
+    dashboard = learning_dashboard(student_id)
+    nxt = dashboard.get("balance") or {}
+    cleared = parent.get("cleared_wrong") or []
+    return {
+        "ok": True,
+        "student_id": student_key(student_id),
+        "from": parent.get("from"),
+        "to": parent.get("to"),
+        "independent_count": independent,
+        "improved": improved[:5],
+        "cleared_count": len(cleared),
+        "cleared_wrong": cleared,
+        "next_code": nxt.get("suggest_code") or "",
+        "next_label": nxt.get("suggest_label") or "",
+        "summary": [
+            f"这周独立做对 {independent} 道",
+            f"有 {len(improved)} 个知识点已经较稳",
+            f"拿掉了 {len(cleared)} 道错题",
         ],
     }

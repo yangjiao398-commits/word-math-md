@@ -470,6 +470,7 @@ def start_daily_round(
     question_ids: list[str] | None = None,
     review_item_id: str = "",
     reason: str = "",
+    knowledge_code: str = "",
 ) -> dict[str, Any]:
     with _DAILY_LOCK:
         _load_daily_store()
@@ -488,10 +489,21 @@ def start_daily_round(
         if wanted < 1 or wanted > _MAX_DAILY_COUNT:
             return {"ok": False, "message": f"请选择 1 到 {_MAX_DAILY_COUNT} 道题。"}
         day_key = today_key()
+        wanted_code = (knowledge_code or "").strip()
         if fixed:
             picked = fixed[:wanted]
-            knowledge_code = ""
+            knowledge_code = wanted_code
             pick_reason = reason or "fixed"
+        elif wanted_code:
+            from word_math_md.learning_store import questions_for_knowledge
+
+            picked = [str(item.get("id") or "") for item in questions_for_knowledge(wanted_code, wanted, easy_first=True) if item.get("id")]
+            knowledge_code = wanted_code
+            pick_reason = reason or "knowledge"
+            if not picked:
+                candidates, pick_reason, knowledge_code, avoid_id = _daily_pool(student_id)
+                picked = choose_question_ids(day_key, knowledge_code or "all", candidates, wanted, avoid_id)
+                pick_reason = reason or "knowledge_fallback"
         else:
             candidates, pick_reason, knowledge_code, avoid_id = _daily_pool(student_id)
             picked = choose_question_ids(day_key, knowledge_code or "all", candidates, wanted, avoid_id)
@@ -649,6 +661,10 @@ def daily_check(session_id: str, question_id: str, answer: str) -> dict[str, Any
         result = check_answer(question, answer)
         after_original(coach, _daily_steps(question), bool(result.get("correct")))
         independent = bool(result.get("correct")) and int(coach.get("hint_level") or 0) == 0 and not coach.get("light_hint_used")
+        if result.get("correct") and independent:
+            coach["message"] = "这题没有看提示，也没有看详解。你是自己做对的。下面做一道变式。"
+        elif result.get("correct"):
+            coach["message"] = "这题做对了。下次可以试着先不看提示。下面做一道变式。"
         session["last_original_correct"] = bool(result.get("correct"))
         session["last_independent"] = independent
         session["last_answer"] = answer
@@ -772,17 +788,20 @@ def _session_help(session: dict[str, Any], question: dict[str, Any], coach: dict
 
         policy = hint_policy(str(session.get("student_id") or ""), code)
         session["hint_policy"] = policy
-        if existing:
+        if existing and coach.get("phase") != "answering":
             return existing
-        if policy == "strong" or coach.get("phase") == "stepping":
-            help_payload = help_for_knowledge(code)
-            if coach.get("phase") == "stepping":
-                help_payload["reason"] = "这道题用到的公式如果还不熟，先回到知识点对应公式确认一遍。"
-            elif policy == "strong":
-                help_payload["reason"] = "这个知识点的公式还需要先确认。先看公式，再开始做题。"
-            session["help"] = help_payload
-            session["formula_first"] = policy == "strong"
-            return help_payload
+        help_payload = help_for_knowledge(code) if code else existing
+        if not help_payload:
+            return existing
+        if coach.get("phase") == "stepping":
+            help_payload["reason"] = "这道题用到的公式如果还不熟，先回到知识点对应公式确认一遍。"
+        elif policy == "strong":
+            help_payload["reason"] = "这个知识点的公式还需要先确认。先看公式，再开始做题。"
+        else:
+            help_payload["reason"] = "先看懂这个知识点，再开始做题。"
+        session["help"] = help_payload
+        session["formula_first"] = True
+        return help_payload
     except Exception:
         return existing
     return existing

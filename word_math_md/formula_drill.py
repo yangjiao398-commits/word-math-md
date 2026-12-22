@@ -288,20 +288,24 @@ def _current_formula(session: dict[str, Any]) -> dict[str, Any] | None:
 
 def _follow_up(session: dict[str, Any]) -> dict[str, Any] | None:
     try:
-        from word_math_md.learning_store import knowledge_label, questions_for_knowledge, weakest_knowledge
+        from word_math_md.learning_store import knowledge_label, questions_for_knowledge
 
+        formula = _current_formula(session)
+        if formula is None:
+            queue = list(session.get("queue") or [])
+            formula = _by_code().get(str(queue[-1])) if queue else None
         codes = list(session.get("knowledge_codes") or [])
-        code = weakest_knowledge(str(session.get("student_id") or "")) or str(
-            (codes[0] if codes else session.get("knowledge_code") or "")
-        )
-        follow = questions_for_knowledge(code, 3, easy_first=True) if code else []
+        code = str((formula or {}).get("knowledge_code") or (codes[0] if codes else session.get("knowledge_code") or ""))
         if not code:
             return None
+        follow = questions_for_knowledge(code, 1, easy_first=True)
+        question_id = str((follow[0] or {}).get("id") or "") if follow else ""
         return {
             "knowledge_code": code,
             "knowledge_label": knowledge_label(code),
             "questions": follow,
-            "text": "公式这一轮完成后，接着练这个知识点的 2 到 3 道基础题。",
+            "question_id": question_id,
+            "text": "公式对上了。接着用这条公式做 1 道小题。",
         }
     except Exception:
         return None
@@ -409,6 +413,11 @@ def _public(session: dict[str, Any]) -> dict[str, Any]:
         }
     if state.get("message"):
         payload["message"] = state.get("message")
+    item_correct = bool(state.get("self_correct")) if question_type == "dictation" else bool(state.get("correct"))
+    if item_correct:
+        payload["follow_up"] = _follow_up(session)
+        if payload.get("follow_up"):
+            payload["message"] = (payload.get("message") or "这条公式对上了。") + " 可以马上做 1 道小题。"
     return payload
 
 
@@ -601,21 +610,7 @@ def next_item(session_id: str) -> dict[str, Any]:
             session["ended"] = True
         payload = _public(session)
         if payload.get("ended"):
-            try:
-                from word_math_md.learning_store import questions_for_knowledge, weakest_knowledge
-
-                code = weakest_knowledge(str(session.get("student_id") or "")) or str(
-                    (session.get("knowledge_codes") or [session.get("knowledge_code") or ""])[0] or ""
-                )
-                follow = questions_for_knowledge(code, 3, easy_first=True) if code else []
-                if code:
-                    payload["follow_up"] = {
-                        "knowledge_code": code,
-                        "questions": follow,
-                        "text": "公式默写完成后，接着练这个知识点的 2 到 3 道基础题。",
-                    }
-            except Exception:
-                pass
+            payload["follow_up"] = _follow_up(session)
         _save()
         return payload
 

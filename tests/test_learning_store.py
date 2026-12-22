@@ -120,6 +120,31 @@ def test_weekly_report_lists_three_parent_items(tmp_path: Path) -> None:
     assert report["weak_formulas"]
     assert report["needed_solution"]
     assert "summary" in report
+    mine = store.student_weekly_report("s1")
+    assert mine["independent_count"] == 0
+    assert "summary" in mine
+
+
+def test_today_choice_and_goal_can_be_changed(tmp_path: Path) -> None:
+    store.reset_store(tmp_path / "learning-profile.json")
+    plan = store.today_plan("s1")
+    assert plan["goal"]["id"] in {"independent3", "clear1"}
+    assert [item["id"] for item in plan["choices"]] == ["review", "practice", "formula"]
+    chosen = store.choose_today_task("s1", "formula")
+    assert chosen["choice"] == "formula"
+    assert chosen["tasks"][2]["kind"] == "formula_dictation"
+    goal = store.set_today_goal("s1", "independent3")
+    assert goal["goal"]["id"] == "independent3"
+    store.record_question(
+        "s1",
+        question_id="q-goal",
+        knowledge_code="1.1",
+        source="daily",
+        original_correct=True,
+        independent=True,
+    )
+    again = store.today_plan("s1")
+    assert again["goal"]["progress"] >= 1
 
 
 def test_sheet_wrong_items_enter_wrong_book_with_remediation(tmp_path: Path) -> None:
@@ -150,6 +175,14 @@ def test_wrong_book_groups_pending_by_knowledge(tmp_path: Path) -> None:
     counts = {row["code"]: row["count"] for row in payload["knowledge_points"]}
     assert counts == {"3.1": 2, "1.1": 1}
     assert payload["knowledge_points"][0]["code"] == "3.1"
+
+
+def test_help_for_knowledge_includes_formulas_and_animations() -> None:
+    help_payload = store.help_for_knowledge("3.2")
+    assert help_payload["warmup"] is True
+    assert help_payload["formulas"]
+    assert help_payload["animations"]
+    assert help_payload["animations"][0]["href"]
 
 
 def test_difficulty_key_puts_choice_before_solution() -> None:

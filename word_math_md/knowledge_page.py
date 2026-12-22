@@ -69,8 +69,8 @@ PAGE_HTML = r"""<!doctype html>
     <h1>高中数学知识点维护</h1>
     <p class="lead">
       知识点字典在 <code>knowledge_points</code>：编号、学期、大类、小类。
-      每个知识点可上传多份本地 <strong>PPT/PPTX</strong> 课件，文件保存在 Supabase Storage，元数据在
-      <code>knowledge_point_courseware</code>。
+      每个知识点可上传多份本地 <strong>PPT/PPTX</strong> 课件，上传后会转成 <strong>PDF</strong> 保存。文件在 Supabase Storage，元数据在
+      <code>knowledge_point_courseware</code>。浏览和下载都使用 PDF。
       给题目勾选后才写入关联表 <code>question_knowledge_points</code>。
       已经做好平面演示的知识点，在该行可以打开<strong>动画演示</strong>。
       <a href="/">返回转换首页</a>
@@ -151,7 +151,7 @@ PAGE_HTML = r"""<!doctype html>
         tableWrap.innerHTML = '<p class="muted">没有匹配的知识点。</p>';
         return;
       }
-      tableWrap.innerHTML = '<table><thead><tr><th>编号</th><th>学期</th><th>大类</th><th>小类</th><th>动画</th><th>引用</th><th>PPT</th><th></th></tr></thead><tbody>' +
+      tableWrap.innerHTML = '<table><thead><tr><th>编号</th><th>学期</th><th>大类</th><th>小类</th><th>动画</th><th>引用</th><th>课件</th><th></th></tr></thead><tbody>' +
         shown.map(r => {
           const lessons = lessonsByCode[r.code] || [];
           const anim = lessons.length
@@ -254,7 +254,7 @@ PAGE_HTML = r"""<!doctype html>
       fd.append('file', file);
       const chosen = title == null ? defaultTitle : (title.trim() || defaultTitle);
       fd.append('title', chosen);
-      setStatus('正在上传 ' + file.name + ' …');
+      setStatus('正在上传 ' + file.name + '，并转换为 PDF …');
       try {
         const res = await fetch('/api/exam-bank/knowledge-points/' + encodeURIComponent(code) + '/courseware', {
           method: 'POST',
@@ -263,7 +263,7 @@ PAGE_HTML = r"""<!doctype html>
         const data = await readJson(res);
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
         await reload();
-        setStatus('已上传「' + file.name + '」到知识点 ' + code + '。');
+        setStatus('已上传「' + file.name + '」到知识点 ' + code + '，并保存为 PDF。');
       } catch (err) {
         setStatus('上传失败: ' + err.message);
         alert('上传失败: ' + err.message);
@@ -298,7 +298,7 @@ PAGE_HTML = r"""<!doctype html>
       }
       if (ev.target.closest('[data-cw-view]')) {
         if (window.KnowledgeCourseware) {
-          window.KnowledgeCourseware.openForCodes([code], code + ' · PPT 课件', { manage: true }).catch(err => {
+          window.KnowledgeCourseware.openForCodes([code], code + ' · PDF 课件', { manage: true }).catch(err => {
             setStatus('浏览失败: ' + err.message);
           });
         }
@@ -345,7 +345,7 @@ PAGE_HTML = r"""<!doctype html>
     });
   </script>
   <script src="/static/knowledge-animations.js?v=2"></script>
-  <script src="/static/knowledge-courseware.js?v=7"></script>
+  <script src="/static/knowledge-courseware.js?v=8"></script>
 </body>
 </html>
 """

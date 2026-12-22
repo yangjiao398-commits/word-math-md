@@ -81,6 +81,7 @@ PAGE_HTML = r"""<!doctype html>
         <button type="button" class="primary" id="btnRight" hidden>默写正确</button>
         <button type="button" class="secondary" id="btnWrong" hidden>默写不正确</button>
         <button type="button" class="primary" id="btnNext" hidden>下一条</button>
+        <button type="button" class="primary" id="btnFollow" hidden>接着做 1 道小题</button>
         <button type="button" class="secondary" id="btnReselect">重新选择范围</button>
       </div>
       <div id="reveal"></div>
@@ -88,7 +89,10 @@ PAGE_HTML = r"""<!doctype html>
     <section class="card" id="doneCard" hidden>
       <p class="kicker">本轮完成</p>
       <p id="doneText">今天要背的公式都对上了。</p>
-      <div class="row"><button type="button" class="primary" id="btnAgain">再选学期、知识点和数量</button></div>
+      <div class="row">
+        <button type="button" class="primary" id="btnFollowDone" hidden>接着做 1 道小题</button>
+        <button type="button" class="secondary" id="btnAgain">再选学期、知识点和数量</button>
+      </div>
     </section>
     <p><a href="/formula-match">知识点对应公式</a> · <a href="/formulas">公式库</a> · <a href="/">返回首页</a></p>
   </main>
@@ -105,6 +109,21 @@ PAGE_HTML = r"""<!doctype html>
     let chosenType = "choice";
     const studentKey = "formula-student-id";
     const params = new URLSearchParams(location.search);
+
+    function followHref(follow) {
+      const qid = (follow && follow.question_id) || "";
+      const code = (follow && follow.knowledge_code) || "";
+      if (qid) return "/daily?count=1&qid=" + encodeURIComponent(qid);
+      if (code) return "/daily?count=1&code=" + encodeURIComponent(code);
+      return "/daily?count=1";
+    }
+
+    function bindFollow(btn, follow) {
+      if (!btn) return;
+      const ready = Boolean(follow && (follow.question_id || follow.knowledge_code || follow.text));
+      btn.hidden = !ready;
+      btn.onclick = ready ? function () { location.href = followHref(follow); } : null;
+    }
 
     function studentId() {
       let id = localStorage.getItem("learn-student-id") || localStorage.getItem(studentKey) || "";
@@ -193,24 +212,16 @@ PAGE_HTML = r"""<!doctype html>
         const total = (data.summary || {}).total || (data.progress || {}).total || 0;
         const follow = data.follow_up || {};
         document.getElementById("doneText").textContent = (total ? ("这一轮 " + total + " 条公式都完成了。") : "这一轮完成了。")
-          + (follow.text ? " " + follow.text : " 接着练这个知识点的 2 到 3 道基础题。");
+          + (follow.text ? " " + follow.text : " 接着用这条公式做 1 道小题。");
         statusEl.textContent = "本轮完成。";
         loadWeakPoints().catch(function () {});
         document.getElementById("weakCard").hidden = false;
-        if (follow.knowledge_code) {
-          const go = document.createElement("button");
-          go.className = "primary";
-          go.textContent = "接着练基础题";
-          go.addEventListener("click", function () {
-            location.href = "/practice?today=1&code=" + encodeURIComponent(follow.knowledge_code);
-          });
-          document.getElementById("doneCard").appendChild(go);
-        }
+        bindFollow(document.getElementById("btnFollowDone"), follow);
         if (params.get("today") === "1") {
           fetch("/api/today/done", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ student_id: studentId(), task_id: "formula" })
+            body: JSON.stringify({ student_id: studentId(), task_id: params.get("task") || "formula" })
           }).catch(function () {});
         }
         return;
@@ -251,6 +262,7 @@ PAGE_HTML = r"""<!doctype html>
       document.getElementById("btnWrong").hidden = !dictation || !progress.revealed || Boolean(progress.checked);
       document.getElementById("btnNext").hidden = !progress.mastered;
       document.getElementById("btnNext").textContent = (progress.current_no || 1) >= (progress.total || 1) ? "完成本轮" : "下一条";
+      bindFollow(document.getElementById("btnFollow"), progress.mastered ? (data.follow_up || {}) : {});
       const reveal = document.getElementById("reveal");
       reveal.textContent = "";
       if (data.reveal && data.reveal.formula_latex) {
@@ -322,7 +334,7 @@ PAGE_HTML = r"""<!doctype html>
     async function loadSaved() {
       await loadSemesters();
       await loadKnowledgePoints();
-      if (params.get("today") === "1") {
+      if (params.get("today") === "1" || params.get("type") || params.get("count")) {
         chosenType = params.get("type") || "dictation";
         document.querySelectorAll("#types .type").forEach(function (item) {
           item.classList.toggle("on", item.getAttribute("data-type") === chosenType);

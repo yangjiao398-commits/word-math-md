@@ -54,6 +54,10 @@ PAGE_HTML = r"""<!doctype html>
     .num { width:42px; height:42px; border-radius:50%; display:grid; place-items:center; background:var(--soft); color:var(--accent); font-weight:800; }
     .step.done .num { background:var(--accent); color:#fff; }
     .done { opacity:.78; }
+    .chip { border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:999px; padding:8px 12px; font-weight:700; cursor:pointer; }
+    .chip.on { border-color:var(--accent); background:var(--soft); color:var(--accent); }
+    .goalbar { height:10px; background:#e7eef0; border-radius:99px; overflow:hidden; margin-top:10px; }
+    .goalbar b { display:block; height:100%; background:var(--accent); }
     @media (max-width:720px) {
       .hero, .stats { grid-template-columns:1fr 1fr; }
       .hero { grid-template-columns:1fr; justify-items:center; text-align:center; }
@@ -63,8 +67,21 @@ PAGE_HTML = r"""<!doctype html>
 <body>
   <main>
     <h1>今日学习</h1>
-    <p class="lead">先看积累和知识点是否均衡，再按顺序做完今天的 3 件事。</p>
+    <p class="lead">先看积累和知识点是否均衡。前两件按顺序完成，第三件可以自己选，并给今天定一个小目标。</p>
     <p class="lead" id="status">正在准备今天的任务…</p>
+    <section class="card" id="completeCard" hidden>
+      <p class="kicker">今天做成了</p>
+      <h2 id="completeTitle" style="margin:0 0 8px;">今天的 3 件事做完了。</h2>
+      <p class="lead" id="completeText" style="margin:0;"></p>
+    </section>
+    <section class="card" id="goalCard" hidden>
+      <p class="kicker">今天的小目标</p>
+      <h2 id="goalTitle" style="margin:0 0 8px;font-size:1.1rem;"></h2>
+      <p class="lead" id="goalDetail" style="margin:0;"></p>
+      <div class="goalbar"><b id="goalBar" style="width:0%"></b></div>
+      <p class="lead" id="goalMessage" style="margin:8px 0 0;"></p>
+      <div class="row" id="goalOptions"></div>
+    </section>
     <section class="card hero" id="hero" hidden>
       <div class="ring" id="ring"><span id="ringText">0 / 3</span></div>
       <div>
@@ -88,11 +105,16 @@ PAGE_HTML = r"""<!doctype html>
       <div class="row" id="balanceActions" style="margin:0 0 14px;"></div>
       <div id="points"></div>
     </section>
+    <section class="card" id="choiceCard" hidden>
+      <p class="kicker">第三件可以自己选</p>
+      <p class="lead" style="margin:0 0 8px;">前两件按顺序完成。第三件从下面选一件。</p>
+      <div class="row" id="choices"></div>
+    </section>
     <section class="card">
       <p class="kicker">今天的 3 件事</p>
       <div class="steps" id="tasks"></div>
     </section>
-    <p><a href="/wrong-book">错题本</a> · <a href="/weekly">家长周报</a> · <a href="/">返回首页</a></p>
+    <p><a href="/my-week">我的一周</a> · <a href="/wrong-book">错题本</a> · <a href="/weekly">家长周报</a> · <a href="/">返回首页</a></p>
   </main>
   <script>
     function studentId() {
@@ -124,7 +146,7 @@ PAGE_HTML = r"""<!doctype html>
       document.getElementById("hero").hidden = false;
       document.getElementById("heroKicker").textContent = current ? ("下一步 · 第 " + current.order + " 件") : "今天的任务已完成";
       document.getElementById("heroTitle").textContent = current ? (current.title || "开始今日学习") : "今天的 3 件事已完成";
-      document.getElementById("heroDetail").textContent = current ? (current.detail || "") : "可以看看下面的积累，或去补一个还不够均衡的知识点。";
+      document.getElementById("heroDetail").textContent = current ? (current.detail || "") : ((data.completion || {}).message || "可以看看下面的积累，或去补一个还不够均衡的知识点。");
       const start = document.getElementById("btnStart");
       start.hidden = !current;
       start.onclick = function () { if (current && current.href) location.href = current.href; };
@@ -203,6 +225,69 @@ PAGE_HTML = r"""<!doctype html>
       if (!res.ok || !data.ok) throw new Error(data.detail || data.message || "今日任务读取失败");
       document.getElementById("status").textContent = "已完成 " + (data.done_count || 0) + " / 3。 " + (data.message || "");
       drawDashboard(data);
+      const completion = data.completion;
+      const completeCard = document.getElementById("completeCard");
+      completeCard.hidden = !completion;
+      if (completion) {
+        document.getElementById("completeTitle").textContent = completion.message || "今天的 3 件事做完了。";
+        document.getElementById("completeText").textContent = "今天独立做对 " + (completion.independent_today || 0) + " 道，拿掉 " + (completion.cleared_today || 0) + " 道错题。"
+          + (completion.goal_done ? " 小目标也完成了。" : "")
+          + (completion.tomorrow ? " 明天建议先补 " + completion.tomorrow + "。" : "");
+      }
+      const goal = data.goal || {};
+      document.getElementById("goalCard").hidden = !goal.id;
+      document.getElementById("goalTitle").textContent = goal.title || "";
+      document.getElementById("goalDetail").textContent = goal.detail || "";
+      document.getElementById("goalMessage").textContent = goal.message || "";
+      const target = Math.max(1, Number(goal.target || 1));
+      document.getElementById("goalBar").style.width = Math.round(((goal.progress || 0) / target) * 100) + "%";
+      const goalOptions = document.getElementById("goalOptions");
+      goalOptions.textContent = "";
+      (goal.options || []).forEach(function (item) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip" + (item.id === goal.id ? " on" : "");
+        btn.textContent = item.title || "";
+        btn.addEventListener("click", async function () {
+          const res = await fetch("/api/today/goal", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ student_id: studentId(), goal: item.id })
+          });
+          const next = await res.json();
+          if (!res.ok || !next.ok) {
+            document.getElementById("status").textContent = next.detail || next.message || "还不能改今天的小目标";
+            return;
+          }
+          loadPlan().catch(function (err) { document.getElementById("status").textContent = err.message; });
+        });
+        goalOptions.appendChild(btn);
+      });
+      const thirdDone = ((data.tasks || [])[2] || {}).done;
+      document.getElementById("choiceCard").hidden = Boolean(thirdDone);
+      const choices = document.getElementById("choices");
+      choices.textContent = "";
+      (data.choices || []).forEach(function (item) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip" + (item.id === data.choice ? " on" : "");
+        btn.textContent = item.title || "";
+        btn.title = item.detail || "";
+        btn.addEventListener("click", async function () {
+          const res = await fetch("/api/today/choose", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ student_id: studentId(), choice: item.id })
+          });
+          const next = await res.json();
+          if (!res.ok || !next.ok) {
+            document.getElementById("status").textContent = next.detail || next.message || "还不能改第三件事";
+            return;
+          }
+          loadPlan().catch(function (err) { document.getElementById("status").textContent = err.message; });
+        });
+        choices.appendChild(btn);
+      });
       const holder = document.getElementById("tasks");
       holder.textContent = "";
       (data.tasks || []).forEach(function (task) {

@@ -34,7 +34,7 @@ PAGE_HTML = r"""<!doctype html>
 <body>
   <main>
     <h1>错题本</h1>
-    <p class="lead">先重做原题。做对后再做一道同方法变式。连续两次独立做对，才从待巩固里拿掉。</p>
+    <p class="lead">先重做原题。做对后再做一道同方法变式。这是把错题拿回来：独立做对 1/2 后再对一次，就拿掉。</p>
     <p class="lead" id="status">正在读取错题…</p>
     <div class="filters" id="filters" hidden></div>
     <div class="row" id="reviewRow" hidden>
@@ -166,7 +166,7 @@ PAGE_HTML = r"""<!doctype html>
         card.className = "card";
         card.innerHTML = '<p class="kicker">' + (item.knowledge_label || item.knowledge_code || "未标注知识点") + '</p>'
           + '<p>来源 ' + (item.source || "") + ' · 当时作答 ' + (item.student_answer || "（空）") + ' · 卡在第 ' + (item.stuck_step || 1) + ' 步</p>'
-          + '<p class="lead">独立做对 ' + (item.independent_streak || 0) + ' / 2 次</p>';
+          + '<p class="lead">这道题已经独立做对 ' + (item.independent_streak || 0) + '/2，再对一次就拿掉。</p>';
         const btn = document.createElement("button");
         btn.className = "primary";
         btn.textContent = "重做这道题";
@@ -276,16 +276,21 @@ PAGE_HTML = r"""<!doctype html>
         body: JSON.stringify({ session_id: daily.session_id, question_id: daily.question.id, answer: variantPicked || document.getElementById("blank").value })
       });
       daily = await readJson(res);
-      document.getElementById("status").textContent = ((daily.coach || {}).message || "") + " 回到错题本可继续下一道。";
       document.getElementById("quizCard").hidden = true;
       if (params.get("today") === "1") {
         await fetch("/api/today/done", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ student_id: studentId(), task_id: "review" })
+          body: JSON.stringify({ student_id: studentId(), task_id: params.get("task") || "review" })
         });
       }
-      loadBook();
+      await loadBook();
+      const still = (book.pending || []).find(function (row) { return row.id === ((daily && daily.review_item_id) || params.get("item")); });
+      if (!still) {
+        document.getElementById("status").textContent = "这道错题拿回来了。";
+      } else {
+        document.getElementById("status").textContent = "这道题已经独立做对 " + (still.independent_streak || 0) + "/2，再对一次就拿掉。";
+      }
     });
     loadBook().catch(function (err) { document.getElementById("status").textContent = err.message; });
   </script>

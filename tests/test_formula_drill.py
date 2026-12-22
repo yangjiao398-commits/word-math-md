@@ -112,3 +112,18 @@ def test_dictation_reveals_formula_and_records_weak_points(tmp_path) -> None:
     report = memory_report("tester")
     assert report["weak_points"]
     assert report["weak_points"][0]["incorrect"] == 1
+
+
+def test_correct_formula_offers_one_follow_up_question(tmp_path) -> None:
+    from word_math_md import formula_drill
+
+    formula_drill._RECORDS_STORE = tmp_path / "formula-memory.json"
+    formula_drill._RECORDS = {}
+    started = start_recall(1, question_type="dictation", student_id="follow")
+    show_answer(started["session_id"])
+    checked = self_check(started["session_id"], True)
+    follow = checked.get("follow_up") or {}
+    assert follow.get("text")
+    assert "1 道" in follow["text"]
+    assert follow.get("knowledge_code")
+    assert len(follow.get("questions") or []) <= 1

@@ -31,6 +31,8 @@ PAGE_HTML = r"""<!doctype html>
     .status { min-height:1.4em; color:var(--muted); }
     .muted { color:var(--muted); }
     a { color:var(--accent); }
+    .formula { margin:8px 0 0; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:#f8fbfa; }
+    iframe { width:100%; height:280px; border:0; border-radius:12px; background:#fff; }
     [hidden] { display:none !important; }
   </style>
 </head>
@@ -49,6 +51,13 @@ PAGE_HTML = r"""<!doctype html>
         <button type="button" class="primary" id="btnStart" disabled>开始本轮</button>
         <button type="button" class="secondary" id="btnResume" hidden>继续上次练习</button>
       </div>
+    </section>
+
+    <section class="card" id="warmupCard" hidden>
+      <p class="kicker">先看懂这个知识点</p>
+      <p class="lead" id="warmupReason" style="margin:0 0 8px;"></p>
+      <div id="warmupFormulas"></div>
+      <div class="row" id="warmupAnims"></div>
     </section>
 
     <section class="card" id="quizCard" hidden>
@@ -116,6 +125,42 @@ PAGE_HTML = r"""<!doctype html>
       return id;
     }
     let busy = false;
+
+    function showWarmup(help, answering) {
+      const card = document.getElementById("warmupCard");
+      const formulas = (help && help.formulas) || [];
+      const animations = (help && help.animations) || [];
+      if (!answering || (!formulas.length && !animations.length && !(help && help.reason))) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+      document.getElementById("warmupReason").textContent = (help && help.reason) || "先看懂这个知识点，再开始做题。";
+      const holder = document.getElementById("warmupFormulas");
+      holder.textContent = "";
+      formulas.forEach(function (item) {
+        const block = document.createElement("div");
+        block.className = "formula";
+        const title = document.createElement("p");
+        title.className = "kicker";
+        title.textContent = item.title || "公式";
+        const math = document.createElement("div");
+        renderMath(math, item.formula_latex || "");
+        block.appendChild(title);
+        block.appendChild(math);
+        holder.appendChild(block);
+      });
+      const anims = document.getElementById("warmupAnims");
+      anims.textContent = "";
+      animations.forEach(function (item) {
+        const link = document.createElement("a");
+        link.href = item.href || "#";
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = item.title || "看动画";
+        anims.appendChild(link);
+      });
+    }
 
     function setBusy(on, message) {
       busy = Boolean(on);
@@ -247,6 +292,7 @@ PAGE_HTML = r"""<!doctype html>
       document.getElementById("pickCard").hidden = true;
       document.getElementById("doneCard").hidden = !data.ended;
       document.getElementById("quizCard").hidden = Boolean(data.ended);
+      document.getElementById("warmupCard").hidden = true;
       if (data.ended) {
         const summary = data.summary || {};
         document.getElementById("summary").textContent = "本轮做了 " + (summary.answered || 0) + " 题，对了 " + (summary.correct_count || 0) + " 题。";
@@ -255,7 +301,7 @@ PAGE_HTML = r"""<!doctype html>
           fetch("/api/today/done", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ student_id: studentId(), task_id: "practice" })
+            body: JSON.stringify({ student_id: studentId(), task_id: params.get("task") || "practice" })
           }).catch(function () {});
         }
         return;
@@ -342,7 +388,11 @@ PAGE_HTML = r"""<!doctype html>
         }
       }
       const help = data.help || {};
-      if (variantChecked && coach.message) {
+      const answering = (coach.phase || "answering") === "answering";
+      showWarmup(help, answering && !data.ended);
+      if (coach.message && !answering) {
+        statusEl.textContent = coach.message;
+      } else if (variantChecked && coach.message) {
         statusEl.textContent = coach.message;
       } else if (data.formula_first || help.reason || (help.formulas || []).length) {
         const titles = (help.formulas || []).map(function (item) { return item.title || ""; }).filter(Boolean).join("、");

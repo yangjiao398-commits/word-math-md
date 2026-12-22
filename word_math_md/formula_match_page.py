@@ -65,6 +65,7 @@ PAGE_HTML = r"""<!doctype html>
         <button type="button" class="primary" id="btnRight" hidden>默写正确</button>
         <button type="button" class="secondary" id="btnWrong" hidden>默写不正确</button>
         <button type="button" class="primary" id="btnNext" hidden>下一条</button>
+        <button type="button" class="primary" id="btnFollow" hidden>接着做 1 道小题</button>
         <button type="button" class="secondary" id="btnFinish">结束本轮</button>
       </div>
       <div id="reveal"></div>
@@ -72,7 +73,10 @@ PAGE_HTML = r"""<!doctype html>
     <section class="card" id="doneCard" hidden>
       <p class="kicker">本轮结束</p>
       <p id="doneText">这个知识点下的公式都对应上了。</p>
-      <div class="row"><button type="button" class="primary" id="btnBack">换知识点</button></div>
+      <div class="row">
+        <button type="button" class="primary" id="btnFollowDone" hidden>接着做 1 道小题</button>
+        <button type="button" class="secondary" id="btnBack">换知识点</button>
+      </div>
     </section>
     <p><a href="/formula-daily">每日背公式</a> · <a href="/formulas">公式库</a> · <a href="/">返回首页</a></p>
   </main>
@@ -86,6 +90,21 @@ PAGE_HTML = r"""<!doctype html>
     let picked = "";
     let chosenType = "choice";
     const studentKey = "formula-student-id";
+
+    function followHref(follow) {
+      const qid = (follow && follow.question_id) || "";
+      const code = (follow && follow.knowledge_code) || "";
+      if (qid) return "/daily?count=1&qid=" + encodeURIComponent(qid);
+      if (code) return "/daily?count=1&code=" + encodeURIComponent(code);
+      return "/daily?count=1";
+    }
+
+    function bindFollow(btn, follow) {
+      if (!btn) return;
+      const ready = Boolean(follow && (follow.question_id || follow.knowledge_code || follow.text));
+      btn.hidden = !ready;
+      btn.onclick = ready ? function () { location.href = followHref(follow); } : null;
+    }
 
     function studentId() {
       let id = localStorage.getItem(studentKey) || "";
@@ -169,18 +188,10 @@ PAGE_HTML = r"""<!doctype html>
         const label = (data.knowledge || {}).label || "";
         const follow = data.follow_up || {};
         document.getElementById("doneText").textContent = (label ? label + "：" : "") + (total ? ("这一轮 " + total + " 条公式都完成了。") : "这一轮完成了。")
-          + (follow.text ? " " + follow.text : " 接着练这个知识点的 2 到 3 道基础题。");
+          + (follow.text ? " " + follow.text : " 接着用这条公式做 1 道小题。");
         statusEl.textContent = "本轮完成。";
         loadWeakPoints().catch(function () {});
-        if (follow.knowledge_code) {
-          const go = document.createElement("button");
-          go.className = "primary";
-          go.textContent = "接着练基础题";
-          go.addEventListener("click", function () {
-            location.href = "/practice?code=" + encodeURIComponent(follow.knowledge_code);
-          });
-          document.getElementById("doneCard").appendChild(go);
-        }
+        bindFollow(document.getElementById("btnFollowDone"), follow);
         return;
       }
       document.getElementById("doneCard").hidden = true;
@@ -219,6 +230,7 @@ PAGE_HTML = r"""<!doctype html>
       document.getElementById("btnWrong").hidden = !dictation || !progress.revealed || Boolean(progress.checked);
       document.getElementById("btnNext").hidden = !progress.mastered;
       document.getElementById("btnNext").textContent = (progress.current_no || 1) >= (progress.total || 1) ? "完成本轮" : "下一条";
+      bindFollow(document.getElementById("btnFollow"), progress.mastered ? (data.follow_up || {}) : {});
       const reveal = document.getElementById("reveal");
       reveal.textContent = "";
       if (data.reveal && data.reveal.formula_latex) {

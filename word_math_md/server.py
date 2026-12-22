@@ -122,6 +122,7 @@ from word_math_md.daily_practice import (
 )
 from word_math_md.knowledge_courseware import (
     delete_courseware,
+    get_courseware_file,
     list_courseware,
     list_courseware_for_codes,
     upload_courseware,
@@ -965,8 +966,11 @@ def index() -> str:
         <button type="button" class="secondary" id="btnCompareVariants">对比变式试卷</button>
         <button type="button" class="secondary" id="btnKpAdmin">维护知识点</button>
         <button type="button" class="secondary" id="btnToday">今日学习</button>
+        <button type="button" class="secondary" id="btnQuickFormula">3分钟默写公式</button>
+        <button type="button" class="secondary" id="btnQuickDaily">3分钟做1道题</button>
         <button type="button" class="secondary" id="btnDaily">每日一题</button>
         <button type="button" class="secondary" id="btnWrongBook">错题本</button>
+        <button type="button" class="secondary" id="btnStudentWeekly">我的一周</button>
         <button type="button" class="secondary" id="btnWeekly">家长周报</button>
         <button type="button" class="secondary" id="btnFormulaDaily">每日背公式</button>
         <button type="button" class="secondary" id="btnFormulas">公式库</button>
@@ -1090,10 +1094,16 @@ def index() -> str:
     if (btnKpAdmin) btnKpAdmin.addEventListener('click', () => {{ location.href = '/knowledge'; }});
     const btnToday = document.getElementById('btnToday');
     if (btnToday) btnToday.addEventListener('click', () => {{ location.href = '/today'; }});
+    const btnQuickFormula = document.getElementById('btnQuickFormula');
+    if (btnQuickFormula) btnQuickFormula.addEventListener('click', () => {{ location.href = '/formula-daily?type=dictation&count=3'; }});
+    const btnQuickDaily = document.getElementById('btnQuickDaily');
+    if (btnQuickDaily) btnQuickDaily.addEventListener('click', () => {{ location.href = '/daily?count=1'; }});
     const btnDaily = document.getElementById('btnDaily');
     if (btnDaily) btnDaily.addEventListener('click', () => {{ location.href = '/daily'; }});
     const btnWrongBook = document.getElementById('btnWrongBook');
     if (btnWrongBook) btnWrongBook.addEventListener('click', () => {{ location.href = '/wrong-book'; }});
+    const btnStudentWeekly = document.getElementById('btnStudentWeekly');
+    if (btnStudentWeekly) btnStudentWeekly.addEventListener('click', () => {{ location.href = '/my-week'; }});
     const btnWeekly = document.getElementById('btnWeekly');
     if (btnWeekly) btnWeekly.addEventListener('click', () => {{ location.href = '/weekly'; }});
     const btnFormulaDaily = document.getElementById('btnFormulaDaily');
@@ -1570,7 +1580,7 @@ def index() -> str:
           card += '<button type="button" class="secondary" data-kp-btn data-question-id="' +
             esc(q.question_id) + '">' + (tagged ? '修改知识点' : '去关联') + '</button>';
           card += '<button type="button" class="secondary linkish" data-cw-btn data-cw-codes="' +
-            esc(points.map(k => k.code).join(',')) + '">PPT 课件</button>';
+            esc(points.map(k => k.code).join(',')) + '">PDF 课件</button>';
           card += '</div>';
         }}
         card += '<h3 class="no-print">题干</h3>';
@@ -3061,7 +3071,7 @@ def index() -> str:
       }}
     }});
   </script>
-  <script src="/static/knowledge-courseware.js?v=7"></script>
+  <script src="/static/knowledge-courseware.js?v=8"></script>
   <script src="/static/question-plane.js?v=11"></script>
   <script src="/static/visual-solve.js?v=q8c"></script>
 </body>
@@ -3944,6 +3954,12 @@ class TodayDoneIn(BaseModel):
     task_id: str = ""
 
 
+class TodayChoiceIn(BaseModel):
+    student_id: str = ""
+    choice: str = ""
+    goal: str = ""
+
+
 class WrongReviewIn(BaseModel):
     student_id: str = ""
     item_id: str = ""
@@ -3978,6 +3994,13 @@ def weekly_page() -> str:
     return weekly_page_html()
 
 
+@app.get("/my-week", response_class=HTMLResponse)
+def student_weekly_page() -> str:
+    from word_math_md.student_weekly_page import page_html as student_weekly_page_html
+
+    return student_weekly_page_html()
+
+
 @app.get("/paper-study", response_class=HTMLResponse)
 def paper_study_page() -> str:
     from word_math_md.paper_study_page import page_html as paper_study_page_html
@@ -3997,6 +4020,26 @@ def api_today_done(body: TodayDoneIn) -> JSONResponse:
     from word_math_md.learning_store import mark_today_done
 
     return JSONResponse(mark_today_done(body.student_id, body.task_id))
+
+
+@app.post("/api/today/choose")
+def api_today_choose(body: TodayChoiceIn) -> JSONResponse:
+    from word_math_md.learning_store import choose_today_task
+
+    payload = choose_today_task(body.student_id, body.choice)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能改第三件事"))
+    return JSONResponse(payload)
+
+
+@app.post("/api/today/goal")
+def api_today_goal(body: TodayChoiceIn) -> JSONResponse:
+    from word_math_md.learning_store import set_today_goal
+
+    payload = set_today_goal(body.student_id, body.goal)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能改今天的小目标"))
+    return JSONResponse(payload)
 
 
 @app.get("/api/learning-profile")
@@ -4065,6 +4108,13 @@ def api_weekly(student_id: str = "") -> JSONResponse:
     from word_math_md.learning_store import weekly_report
 
     return JSONResponse(weekly_report(student_id))
+
+
+@app.get("/api/student-weekly")
+def api_student_weekly(student_id: str = "") -> JSONResponse:
+    from word_math_md.learning_store import student_weekly_report
+
+    return JSONResponse(student_weekly_report(student_id))
 
 
 def _app_formula_response(payload: dict) -> JSONResponse:
@@ -4253,6 +4303,28 @@ def api_app_today_done(body: TodayDoneIn, user: dict = Depends(_app_user)) -> JS
     return JSONResponse(mark_today_done(_app_formula_student(user), body.task_id))
 
 
+@app.post("/api/app/today/choose")
+def api_app_today_choose(body: TodayChoiceIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import choose_today_task
+
+    _require_member(user)
+    payload = choose_today_task(_app_formula_student(user), body.choice)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能改第三件事"))
+    return JSONResponse(payload)
+
+
+@app.post("/api/app/today/goal")
+def api_app_today_goal(body: TodayChoiceIn, user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import set_today_goal
+
+    _require_member(user)
+    payload = set_today_goal(_app_formula_student(user), body.goal)
+    if not payload.get("ok"):
+        raise HTTPException(400, str(payload.get("message") or "还不能改今天的小目标"))
+    return JSONResponse(payload)
+
+
 @app.get("/api/app/learning-profile")
 def api_app_learning_profile(user: dict = Depends(_app_user)) -> JSONResponse:
     from word_math_md.learning_store import profile_payload
@@ -4291,6 +4363,14 @@ def api_app_weekly(user: dict = Depends(_app_user)) -> JSONResponse:
 
     _require_member(user)
     return JSONResponse(weekly_report(_app_formula_student(user)))
+
+
+@app.get("/api/app/student-weekly")
+def api_app_student_weekly(user: dict = Depends(_app_user)) -> JSONResponse:
+    from word_math_md.learning_store import student_weekly_report
+
+    _require_member(user)
+    return JSONResponse(student_weekly_report(_app_formula_student(user)))
 
 
 @app.get("/formulas", response_class=HTMLResponse)
@@ -4496,6 +4576,7 @@ class DailyStartIn(BaseModel):
     student_id: str = ""
     question_ids: list[str] = []
     review_item_id: str = ""
+    knowledge_code: str = ""
 
 
 class DailySessionIn(BaseModel):
@@ -4561,6 +4642,7 @@ def api_daily_start(body: DailyStartIn) -> JSONResponse:
             body.student_id,
             body.question_ids,
             body.review_item_id,
+            knowledge_code=body.knowledge_code,
         )
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
@@ -4754,12 +4836,12 @@ def api_delete_knowledge_point(code: str) -> JSONResponse:
 
 
 @app.get("/api/exam-bank/knowledge-courseware")
-def api_list_courseware_by_codes(codes: str = "") -> JSONResponse:
+async def api_list_courseware_by_codes(codes: str = "") -> JSONResponse:
     if not exam_bank_configured():
         raise HTTPException(503, "未配置 Supabase 题库。")
     items = [c.strip() for c in (codes or "").split(",") if c.strip()]
     try:
-        grouped = list_courseware_for_codes(items)
+        grouped = await asyncio.to_thread(list_courseware_for_codes, items)
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
     flat = [row for rows in grouped.values() for row in rows]
@@ -4767,11 +4849,11 @@ def api_list_courseware_by_codes(codes: str = "") -> JSONResponse:
 
 
 @app.get("/api/exam-bank/knowledge-points/{code}/courseware")
-def api_list_knowledge_courseware(code: str) -> JSONResponse:
+async def api_list_knowledge_courseware(code: str) -> JSONResponse:
     if not exam_bank_configured():
         raise HTTPException(503, "未配置 Supabase 题库。")
     try:
-        items = list_courseware(code)
+        items = await asyncio.to_thread(list_courseware, code)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -4789,12 +4871,38 @@ async def api_upload_knowledge_courseware(
         raise HTTPException(503, "未配置 Supabase 题库。")
     raw = await file.read()
     try:
-        item = upload_courseware(code, file.filename or "courseware.pptx", raw, title=title)
+        item = await asyncio.to_thread(
+            upload_courseware,
+            code,
+            file.filename or "courseware.pptx",
+            raw,
+            title=title,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
     return JSONResponse({"ok": True, "courseware": item})
+
+
+@app.get("/api/exam-bank/knowledge-courseware/{item_id}/file")
+async def api_courseware_file(item_id: str, download: int = 0) -> Response:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        data, filename, mime = await asyncio.to_thread(get_courseware_file, item_id)
+    except ValueError as exc:
+        raise HTTPException(404 if "不存在" in str(exc) else 400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    disposition = "attachment" if download else "inline"
+    headers = {
+        "Content-Disposition": (
+            f"{disposition}; filename=\"courseware.pdf\"; filename*=UTF-8''{quote(filename)}"
+        ),
+        "Cache-Control": "private, max-age=300",
+    }
+    return Response(content=data, media_type=mime, headers=headers)
 
 
 @app.delete("/api/exam-bank/knowledge-courseware/{item_id}")
@@ -5453,6 +5561,7 @@ def api_app_daily_start(body: DailyStartIn, user: dict = Depends(_app_user)) -> 
             str(user.get("id") or body.student_id),
             body.question_ids,
             body.review_item_id,
+            knowledge_code=body.knowledge_code,
         )
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc

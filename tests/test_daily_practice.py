@@ -126,7 +126,7 @@ def test_daily_page_and_practice_start(monkeypatch) -> None:
     monkeypatch.setattr(
         server,
         "start_daily_round",
-        lambda count, session_id="", student_id="", question_ids=None, review_item_id="", reason="": {
+        lambda count, session_id="", student_id="", question_ids=None, review_item_id="", reason="", knowledge_code="": {
             "ok": True,
             "need_count": False,
             "session_id": "s1",
