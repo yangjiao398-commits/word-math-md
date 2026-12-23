@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -35,6 +37,7 @@ from word_math_md.exam_bank import (
     PAPER_PROVINCES,
     PAPER_SEMESTERS,
     exam_bank_configured,
+    find_papers_by_source_filename,
     get_answer_sheet,
     get_deepseek_animation,
     get_paper_questions,
@@ -48,6 +51,7 @@ from word_math_md.exam_bank import (
     delete_paper,
     get_variant_comparison,
     list_papers,
+    auto_link_untagged_knowledge,
     list_variant_papers,
     save_variant_question,
     list_questions_by_knowledge,
@@ -121,11 +125,12 @@ from word_math_md.daily_practice import (
     start_daily_round,
 )
 from word_math_md.knowledge_courseware import (
+    courseware_job,
     delete_courseware,
     get_courseware_file,
     list_courseware,
     list_courseware_for_codes,
-    upload_courseware,
+    start_courseware_job,
 )
 from word_math_md.knowledge_practice import (
     check_variant as practice_check_variant,
@@ -197,6 +202,13 @@ def _warm_daily_question() -> None:
         try:
             load_daily()
         except Exception:
+            pass
+        try:
+            from word_math_md.exam_bank import start_exam_bank_keepalive, warm_exam_bank
+
+            warm_exam_bank()
+            start_exam_bank_keepalive()
+        except Exception:
             return
 
     threading.Thread(target=warm, daemon=True).start()
@@ -227,6 +239,40 @@ def _require_member(user: dict) -> dict:
     return user
 
 
+_PREVIEW_PARSE_VERSION = "1"
+
+
+def _preview_source_digest(source: str) -> str:
+    payload = f"{_PREVIEW_PARSE_VERSION}\n{source}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _cached_parse_markdown(paper_id: str, source: str) -> dict:
+    dest = WORK / "preview-bank" / paper_id
+    dest.mkdir(parents=True, exist_ok=True)
+    digest = _preview_source_digest(source)
+    stamp = dest / "source.sha256"
+    parsed_path = dest / "paper.md.parse.json"
+    if stamp.is_file() and parsed_path.is_file():
+        try:
+            if stamp.read_text(encoding="utf-8").strip() == digest:
+                cached = json.loads(parsed_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict):
+                    cached.setdefault("questions", [])
+                    cached.setdefault("notices", [])
+                    cached.setdefault("warnings", [])
+                    cached.setdefault("unresolvedImages", [])
+                    return cached
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+    src = dest / "paper.md"
+    src.write_text(source, encoding="utf-8")
+    data = parse_markdown_like_gaokao(src)
+    parsed_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    stamp.write_text(digest, encoding="utf-8")
+    return data
+
+
 def build_paper_preview(paper_id: str) -> dict:
     raw = get_paper_questions(paper_id)
     paper = raw.get("paper") or {}
@@ -235,13 +281,14 @@ def build_paper_preview(paper_id: str) -> dict:
         source = questions_to_markdown(raw.get("questions") or [])
     if not source.strip():
         raise HTTPException(404, "该试卷没有可显示的内容。")
-    dest = WORK / "preview-bank" / paper_id
-    if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
-    dest.mkdir(parents=True, exist_ok=True)
-    src = dest / "paper.md"
-    src.write_text(source, encoding="utf-8")
-    data = parse_markdown_like_gaokao(src)
+    from word_math_md.solution_steps import question_has_steps, saved_variant_ids
+
+    question_ids = [str(row.get("id") or "") for row in (raw.get("questions") or []) if row.get("id")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        parse_future = pool.submit(_cached_parse_markdown, paper_id, source)
+        variant_future = pool.submit(saved_variant_ids, question_ids)
+        data = parse_future.result()
+        variant_ids = variant_future.result()
     data["ok"] = True
     data["paper"] = {
         "id": paper.get("id"),
@@ -272,17 +319,12 @@ def build_paper_preview(paper_id: str) -> dict:
         item["score"] = dbq.get("score")
         item["knowledge_points"] = dbq.get("knowledge_points") or []
         item["knowledge_codes"] = dbq.get("knowledge_codes") or []
-    from word_math_md.solution_steps import ensure_question_steps, saved_variant_ids
-
-    question_ids = [str(row.get("id") or "") for row in (raw.get("questions") or []) if row.get("id")]
-    variant_ids = saved_variant_ids(question_ids)
     by_id = {str(row.get("id") or ""): row for row in (raw.get("questions") or [])}
     for item in data.get("questions") or []:
         dbq = by_id.get(str(item.get("question_id") or ""))
         if not dbq:
             continue
-        steps = ensure_question_steps(dbq, persist=True)
-        item["has_steps"] = bool(steps)
+        item["has_steps"] = question_has_steps(dbq)
         item["has_variant"] = str(dbq.get("id") or "") in variant_ids
     return data
 
@@ -587,8 +629,13 @@ def index() -> str:
     .paper-filter-bar {{
       display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center;
     }}
-    .paper-filter-bar select {{
-      width: auto; min-width: 10em; margin: 0;
+    .paper-filter-bar select, .paper-filter-bar input[type=search] {{
+      width: auto; min-width: 10em; margin: 0; padding: 10px 12px;
+      border-radius: 8px; border: 1px solid var(--line);
+      background: #12181f; color: var(--ink);
+    }}
+    .paper-filter-bar input[type=search] {{
+      flex: 1 1 14em; min-width: 14em;
     }}
     button.paper-action-btn {{
       width: auto; min-width: 0; margin: 0; padding: 6px 12px;
@@ -1526,6 +1573,8 @@ def index() -> str:
             '<span class="chip kp-ok" data-kp-count="ok">已关联 0 题</span>' +
             '<span class="chip kp-missing" data-kp-count="missing">未标注 0 题</span>' +
             '<button type="button" class="secondary" data-kp-filter>只看未标注</button>' +
+            '<button type="button" class="secondary" data-kp-autolink data-paper-id="' +
+            esc(paper.id || '') + '">本卷按详解关联未标注题</button>' +
             '</div>';
         }}
       }}
@@ -1682,19 +1731,43 @@ def index() -> str:
         await runParseMarkdown(mdFile.files[0]);
       }}
     }});
+    function duplicateImportMessage(filename, papers) {{
+      const lines = (papers || []).map(p =>
+        '编号 ' + (p.paper_code || '') + ' · ' + (p.title || p.source_filename || '')
+      );
+      return '文件「' + (filename || '') + '」已经导入过题库。\\n' +
+        (lines.length ? lines.join('\\n') + '\\n' : '') +
+        '\\n是否继续导入？';
+    }}
     async function runImportMarkdown(file) {{
       btnImportMd.disabled = true;
       questions.hidden = true;
-      result.textContent = '正在解析并写入 Supabase 题库…';
-      const fd = new FormData();
-      fd.append('file', file);
-      const code = document.getElementById('paperCode').value.trim();
-      const title = document.getElementById('paperTitle').value.trim();
-      if (code) fd.append('paper_code', code);
-      if (title) fd.append('paper_title', title);
-      fd.append('province', document.getElementById('paperProvince').value.trim());
-      fd.append('gaokao_paper', document.getElementById('paperGaokao').value.trim());
+      result.textContent = '正在检查是否已导入过同名文件…';
       try {{
+        const checkRes = await fetch(
+          '/api/exam-bank/import-markdown/duplicate?filename=' + encodeURIComponent(file.name || '')
+        );
+        const check = await readJson(checkRes);
+        if (!checkRes.ok) throw new Error(check.detail || JSON.stringify(check));
+        let confirmDuplicate = false;
+        if (check.duplicate) {{
+          const ok = window.confirm(duplicateImportMessage(file.name || '', check.papers || []));
+          if (!ok) {{
+            result.textContent = '已取消导入：文件名与已入库试卷重复。';
+            return;
+          }}
+          confirmDuplicate = true;
+        }}
+        result.textContent = '正在解析并写入 Supabase 题库…';
+        const fd = new FormData();
+        fd.append('file', file);
+        const code = document.getElementById('paperCode').value.trim();
+        const title = document.getElementById('paperTitle').value.trim();
+        if (code) fd.append('paper_code', code);
+        if (title) fd.append('paper_title', title);
+        fd.append('province', document.getElementById('paperProvince').value.trim());
+        fd.append('gaokao_paper', document.getElementById('paperGaokao').value.trim());
+        if (confirmDuplicate) fd.append('confirm_duplicate', '1');
         const res = await fetch('/api/exam-bank/import-markdown', {{ method: 'POST', body: fd }});
         const data = await readJson(res);
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
@@ -1807,24 +1880,49 @@ def index() -> str:
         }}
       }});
     }}
+    let paperListSeq = 0;
+    let paperListKeywordTimer = 0;
+    function paperListFilterValue(id) {{
+      return (document.getElementById(id) || {{}}).value || '';
+    }}
     async function listBankPapers(statusText) {{
       document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
       result.classList.remove('paper-view');
       btnListPapers.disabled = true;
-      const province = (document.getElementById('paperListProvince') || {{}}).value || '';
-      const gaokao = (document.getElementById('paperListGaokao') || {{}}).value || '';
+      const seq = ++paperListSeq;
+      const keywordEl = document.getElementById('paperListKeyword');
+      const keywordFocused = document.activeElement === keywordEl;
+      const keywordPos = keywordFocused && keywordEl ? keywordEl.selectionStart : null;
+      const keyword = paperListFilterValue('paperListKeyword');
+      const semester = paperListFilterValue('paperListSemester');
+      const examType = paperListFilterValue('paperListExamType');
+      const province = paperListFilterValue('paperListProvince');
+      const gaokao = paperListFilterValue('paperListGaokao');
       const qs = [];
+      if (keyword) qs.push('q=' + encodeURIComponent(keyword));
+      if (semester) qs.push('semester=' + encodeURIComponent(semester));
+      if (examType) qs.push('exam_type=' + encodeURIComponent(examType));
       if (province) qs.push('province=' + encodeURIComponent(province));
       if (gaokao) qs.push('gaokao_paper=' + encodeURIComponent(gaokao));
+      const filtered = Boolean(keyword || semester || examType || province || gaokao);
       try {{
         const res = await fetch('/api/exam-bank/papers' + (qs.length ? '?' + qs.join('&') : ''));
         const data = await readJson(res);
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        if (seq !== paperListSeq) return;
         const rows = data.papers || [];
-        result.textContent = statusText || ('题库中共 ' + rows.length + ' 套试卷。');
+        result.textContent = statusText || (
+          filtered
+            ? ('符合条件的试卷 ' + rows.length + ' 套。')
+            : ('题库中共 ' + rows.length + ' 套试卷。')
+        );
         const filterBar = '<div class="paper-filter-bar">' +
+          '<input id="paperListKeyword" type="search" placeholder="标题关键字" value="' + esc(keyword) + '">' +
+          '<select id="paperListSemester"></select>' +
+          '<select id="paperListExamType"></select>' +
           '<select id="paperListProvince"></select>' +
           '<select id="paperListGaokao"></select>' +
+          '<button type="button" class="secondary" id="btnAutoLinkKp">根据详解自动关联知识点</button>' +
           '</div>';
         questions.innerHTML = filterBar + (rows.map(p =>
           '<article class="q-card paper-card">' +
@@ -1851,17 +1949,47 @@ def index() -> str:
           esc(p.id) + '" data-paper-title="' + esc(p.title || p.paper_code || '') +
           '">删除</button>' +
           '</div></article>'
-        ).join('') || '<p>题库还是空的。</p>');
+        ).join('') || ('<p>' + (filtered ? '没有符合条件的试卷。' : '题库还是空的。') + '</p>'));
+        fillNamedSelect(document.getElementById('paperListSemester'), PAPER_SEMESTERS, '全部学期', semester);
+        fillNamedSelect(document.getElementById('paperListExamType'), PAPER_EXAM_TYPES, '全部类型', examType);
         fillNamedSelect(document.getElementById('paperListProvince'), PAPER_PROVINCES, '全部省份', province);
         fillNamedSelect(document.getElementById('paperListGaokao'), PAPER_GAOKAO_PAPERS, '全部全国卷', gaokao);
         questions.hidden = false;
+        if (keywordFocused) {{
+          const nextKeyword = document.getElementById('paperListKeyword');
+          if (nextKeyword) {{
+            nextKeyword.focus();
+            if (keywordPos != null) nextKeyword.setSelectionRange(keywordPos, keywordPos);
+          }}
+        }}
       }} catch (err) {{
+        if (seq !== paperListSeq) return;
         result.textContent = '读取题库失败: ' + err.message;
       }} finally {{
-        btnListPapers.disabled = false;
+        if (seq === paperListSeq) btnListPapers.disabled = false;
       }}
     }}
     btnListPapers.addEventListener('click', () => listBankPapers());
+    questions.addEventListener('click', async (ev) => {{
+      const btn = ev.target.closest('#btnAutoLinkKp');
+      if (!btn || !questions.contains(btn)) return;
+      ev.preventDefault();
+      btn.disabled = true;
+      result.textContent = '正在根据详解为未标注题目关联知识点…';
+      try {{
+        const res = await fetch('/api/exam-bank/papers/auto-link-knowledge', {{ method: 'POST' }});
+        const data = await readJson(res);
+        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        await listBankPapers(
+          '已根据详解关联 ' + (data.linked || 0) + ' 道题，跳过已关联 ' +
+          (data.skipped || 0) + ' 道，仍未匹配 ' + (data.unmatched || 0) +
+          ' 道。打开试卷后仍可手动修改知识点。'
+        );
+      }} catch (err) {{
+        result.textContent = '自动关联知识点失败: ' + err.message;
+        btn.disabled = false;
+      }}
+    }});
     const btnCompareVariants = document.getElementById('btnCompareVariants');
     let compareState = null;
     function appendCompareMath(parent, title, text) {{
@@ -2028,10 +2156,9 @@ def index() -> str:
           ? window.QuestionPlane.refresh()
           : Promise.resolve();
         const deepseekReady = refreshDeepseekLessons();
+        loadKpCatalog().catch(() => {{}});
         const res = await fetch('/api/exam-bank/papers/' + encodeURIComponent(paperId) + '/preview');
         const data = await readJson(res);
-        await catalogReady;
-        await deepseekReady;
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
         const paper = data.paper || {{}};
         document.body.classList.remove('kp-only-missing');
@@ -2041,6 +2168,11 @@ def index() -> str:
         renderQuestions(data, paper);
         const bar = document.getElementById('paperPreviewBar');
         if (bar) bar.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+        Promise.all([catalogReady, deepseekReady]).then(function() {{
+          if (!document.body.classList.contains('viewing-paper')) return;
+          if (!lastPreviewData || lastPreviewData !== data) return;
+          renderQuestions(data, paper);
+        }}).catch(function() {{}});
       }} catch (err) {{
         document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
         result.classList.remove('paper-view');
@@ -2486,6 +2618,27 @@ def index() -> str:
         if (q && window.VisualSolve) window.VisualSolve.open(q);
         return;
       }}
+      const autoLinkBtn = ev.target.closest('[data-kp-autolink]');
+      if (autoLinkBtn && questions.contains(autoLinkBtn)) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        const paperId = autoLinkBtn.getAttribute('data-paper-id') || '';
+        autoLinkBtn.disabled = true;
+        result.textContent = '正在根据详解为本卷未标注题目关联知识点…';
+        fetch('/api/exam-bank/papers/auto-link-knowledge?paper_id=' + encodeURIComponent(paperId), {{
+          method: 'POST'
+        }}).then(async res => {{
+          const data = await readJson(res);
+          if (!res.ok) throw new Error((data && data.detail) || JSON.stringify(data));
+          result.textContent = '本卷已关联 ' + (data.linked || 0) + ' 道题，跳过已关联 ' +
+            (data.skipped || 0) + ' 道。仍可手动修改知识点。';
+          if (paperId) await openBankPaper(paperId);
+        }}).catch(err => {{
+          result.textContent = '自动关联知识点失败: ' + err.message;
+          autoLinkBtn.disabled = false;
+        }});
+        return;
+      }}
       const kpFilterBtn = ev.target.closest('[data-kp-filter]');
       if (kpFilterBtn && questions.contains(kpFilterBtn)) {{
         ev.preventDefault();
@@ -2543,8 +2696,13 @@ def index() -> str:
       ev.preventDefault();
       openBankPaper(title.getAttribute('data-paper-id'));
     }});
+    questions.addEventListener('input', (ev) => {{
+      if (!ev.target || ev.target.id !== 'paperListKeyword' || !questions.contains(ev.target)) return;
+      clearTimeout(paperListKeywordTimer);
+      paperListKeywordTimer = setTimeout(() => listBankPapers(), 250);
+    }});
     questions.addEventListener('change', async (ev) => {{
-      const listFilter = ev.target.closest('#paperListProvince, #paperListGaokao');
+      const listFilter = ev.target.closest('#paperListProvince, #paperListGaokao, #paperListSemester, #paperListExamType');
       if (listFilter && questions.contains(listFilter)) {{
         listBankPapers();
         return;
@@ -2579,7 +2737,25 @@ def index() -> str:
     const kpSemester = document.getElementById('kpSemester');
     let kpQuestionId = '';
     let kpCatalog = [];
+    let kpCatalogPromise = null;
     let kpSelected = new Set();
+    async function loadKpCatalog() {{
+      if (kpCatalog.length) return kpCatalog;
+      if (!kpCatalogPromise) {{
+        kpCatalogPromise = fetch('/api/exam-bank/knowledge-points')
+          .then(async res => {{
+            const data = await readJson(res);
+            if (!res.ok) throw new Error((data && data.detail) || JSON.stringify(data));
+            kpCatalog = data.knowledge_points || [];
+            return kpCatalog;
+          }})
+          .catch(err => {{
+            kpCatalogPromise = null;
+            throw err;
+          }});
+      }}
+      return kpCatalogPromise;
+    }}
     function updateKpHint() {{
       document.getElementById('kpHint').textContent =
         '已选 ' + kpSelected.size + ' 个。从课标知识点中勾选，可多选。';
@@ -2644,10 +2820,13 @@ def index() -> str:
         .find(q => q.question_id === questionId);
       kpSelected = new Set((current && current.knowledge_points || []).map(k => k.code));
       try {{
-        const res = await fetch('/api/exam-bank/knowledge-points');
-        const data = await readJson(res);
-        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
-        kpCatalog = data.knowledge_points || [];
+        if (kpCatalog.length) {{
+          fillSemesterOptions();
+          renderKpList();
+          return;
+        }}
+        kpList.innerHTML = '<p class="summary">正在从 knowledge_points 加载…</p>';
+        await loadKpCatalog();
         fillSemesterOptions();
         renderKpList();
       }} catch (err) {{
@@ -3305,6 +3484,28 @@ def exam_bank_status() -> JSONResponse:
     return JSONResponse({"ok": True, "configured": exam_bank_configured()})
 
 
+def _form_flag(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@app.get("/api/exam-bank/import-markdown/duplicate")
+def api_import_markdown_duplicate(filename: str = "") -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        papers = find_papers_by_source_filename(filename)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return JSONResponse(
+        {
+            "ok": True,
+            "duplicate": bool(papers),
+            "filename": Path(filename or "").name,
+            "papers": papers,
+        }
+    )
+
+
 @app.post("/api/exam-bank/import-markdown")
 async def api_import_markdown(
     file: UploadFile = File(...),
@@ -3312,6 +3513,7 @@ async def api_import_markdown(
     paper_title: str | None = Form(None),
     province: str | None = Form(None),
     gaokao_paper: str | None = Form(None),
+    confirm_duplicate: str | None = Form(None),
 ) -> JSONResponse:
     if not exam_bank_configured():
         raise HTTPException(
@@ -3321,6 +3523,21 @@ async def api_import_markdown(
     name = file.filename or ""
     if not re.search(r"\.(md|markdown|mdown)$", name, re.I):
         raise HTTPException(400, "请上传 Markdown 文件（.md）")
+    try:
+        duplicates = find_papers_by_source_filename(name)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if duplicates and not _form_flag(confirm_duplicate):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "duplicate": True,
+                "detail": "试卷文件名重复，请确认是否继续导入。",
+                "filename": Path(name).name,
+                "papers": duplicates,
+            },
+        )
     job = f"imp_{os.getpid()}_{re.sub(r'[^A-Za-z0-9_\\-]+', '_', Path(name).stem)[:40]}"
     dest = WORK / "import" / job
     if dest.exists():
@@ -3342,6 +3559,7 @@ async def api_import_markdown(
         raise HTTPException(500, str(exc)) from exc
     data["ok"] = True
     data["file_name"] = name
+    data["duplicate_confirmed"] = bool(duplicates)
     return JSONResponse(data)
 
 
@@ -3383,15 +3601,38 @@ async def api_import_docx(
     return JSONResponse(data)
 
 
+@app.post("/api/exam-bank/papers/auto-link-knowledge")
+def api_auto_link_knowledge(paper_id: str | None = None) -> JSONResponse:
+    if not exam_bank_configured():
+        raise HTTPException(503, "未配置 Supabase 题库。")
+    try:
+        data = auto_link_untagged_knowledge(paper_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    data["ok"] = True
+    return JSONResponse(data)
+
+
 @app.get("/api/exam-bank/papers")
 def api_list_papers(
     province: str | None = None,
     gaokao_paper: str | None = None,
+    q: str | None = None,
+    semester: str | None = None,
+    exam_type: str | None = None,
 ) -> JSONResponse:
     if not exam_bank_configured():
         raise HTTPException(503, "未配置 Supabase 题库。")
     try:
-        papers = list_papers(province=province, gaokao_paper=gaokao_paper)
+        papers = list_papers(
+            province=province,
+            gaokao_paper=gaokao_paper,
+            q=q,
+            semester=semester,
+            exam_type=exam_type,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -3630,8 +3871,11 @@ def topic_exponential_demo() -> FileResponse:
 
 
 @app.get("/knowledge", response_class=HTMLResponse)
-def knowledge_admin_page() -> str:
-    return knowledge_page_html()
+def knowledge_admin_page() -> HTMLResponse:
+    return HTMLResponse(
+        knowledge_page_html(),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/plane-editor", response_class=HTMLResponse)
@@ -4871,8 +5115,8 @@ async def api_upload_knowledge_courseware(
         raise HTTPException(503, "未配置 Supabase 题库。")
     raw = await file.read()
     try:
-        item = await asyncio.to_thread(
-            upload_courseware,
+        job_id = await asyncio.to_thread(
+            start_courseware_job,
             code,
             file.filename or "courseware.pptx",
             raw,
@@ -4882,7 +5126,16 @@ async def api_upload_knowledge_courseware(
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
-    return JSONResponse({"ok": True, "courseware": item})
+    return JSONResponse({"ok": True, "job_id": job_id, "stage": "received", "percent": 32})
+
+
+@app.get("/api/exam-bank/knowledge-courseware/jobs/{job_id}")
+def api_courseware_job(job_id: str) -> JSONResponse:
+    try:
+        job = courseware_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse({"ok": job.get("stage") != "error", **job})
 
 
 @app.get("/api/exam-bank/knowledge-courseware/{item_id}/file")
@@ -5424,12 +5677,21 @@ def api_app_papers(
     user: dict = Depends(_app_user),
     province: str | None = None,
     gaokao_paper: str | None = None,
+    q: str | None = None,
+    semester: str | None = None,
+    exam_type: str | None = None,
 ) -> JSONResponse:
     if not exam_bank_configured():
         raise HTTPException(503, "未配置 Supabase 题库。")
     _require_member(user)
     try:
-        papers = slim_papers(province=province, gaokao_paper=gaokao_paper)
+        papers = slim_papers(
+            province=province,
+            gaokao_paper=gaokao_paper,
+            q=q,
+            semester=semester,
+            exam_type=exam_type,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:

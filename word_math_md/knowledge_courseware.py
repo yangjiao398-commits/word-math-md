@@ -25,6 +25,8 @@ POWERPNT_CANDIDATES = (
     Path(r"C:\Program Files\Microsoft Office\Office16\POWERPNT.EXE"),
 )
 _CONVERT_LOCK = threading.Lock()
+_JOBS_LOCK = threading.Lock()
+_JOBS: dict[str, dict[str, Any]] = {}
 _PS_CONVERT = r"""
 param(
   [Parameter(Mandatory = $true)][string]$Src,
@@ -284,6 +286,146 @@ def get_courseware_file(item_id: str) -> tuple[bytes, str, str]:
     data = _download_storage(client, key)
     filename = _pdf_filename(str(row.get("filename") or "courseware.pdf"))
     return data, filename, PDF_MIME
+
+
+def _job_payload(
+    job_id: str,
+    *,
+    stage: str,
+    percent: int,
+    message: str,
+    courseware: dict[str, Any] | None = None,
+    error: str = "",
+) -> dict[str, Any]:
+    return {
+        "id": job_id,
+        "stage": stage,
+        "percent": max(0, min(100, int(percent))),
+        "message": message,
+        "courseware": courseware,
+        "error": error,
+    }
+
+
+def _save_job(payload: dict[str, Any]) -> None:
+    with _JOBS_LOCK:
+        _JOBS[payload["id"]] = payload
+        if len(_JOBS) > 40:
+            for old_id in list(_JOBS)[: len(_JOBS) - 40]:
+                _JOBS.pop(old_id, None)
+
+
+def courseware_job(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id or ""):
+        raise ValueError("无效的上传任务。")
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+    if not job:
+        raise ValueError("上传任务不存在或已结束。")
+    return dict(job)
+
+
+def _run_courseware_job(
+    job_id: str,
+    code: str,
+    filename: str,
+    data: bytes,
+    title: str,
+) -> None:
+    stop = threading.Event()
+
+    def pulse() -> None:
+        percent = 42
+        while not stop.wait(1.2):
+            percent = min(78, percent + 4)
+            _save_job(
+                _job_payload(
+                    job_id,
+                    stage="converting",
+                    percent=percent,
+                    message="正在把 PPT 转成 PDF，请留在本页。",
+                )
+            )
+
+    beater = threading.Thread(target=pulse, name=f"cw-job-{job_id[:8]}", daemon=True)
+    try:
+        _save_job(
+            _job_payload(
+                job_id,
+                stage="converting",
+                percent=40,
+                message="正在把 PPT 转成 PDF，请留在本页。",
+            )
+        )
+        beater.start()
+        item = upload_courseware(code, filename, data, title=title)
+        stop.set()
+        beater.join(timeout=2)
+        _save_job(
+            _job_payload(
+                job_id,
+                stage="done",
+                percent=100,
+                message="PDF 已生成，可以浏览和下载。",
+                courseware=item,
+            )
+        )
+    except Exception as exc:
+        stop.set()
+        message = str(exc) or "课件上传失败。"
+        _save_job(
+            _job_payload(
+                job_id,
+                stage="error",
+                percent=100,
+                message=message,
+                error=message,
+            )
+        )
+
+
+def start_courseware_job(
+    code: str,
+    filename: str,
+    data: bytes,
+    *,
+    title: str = "",
+) -> str:
+    code = _normalize_code(code)
+    if not data:
+        raise ValueError("课件文件为空。")
+    if len(data) > MAX_BYTES:
+        raise ValueError("课件不能超过 80 MB。")
+    _safe_filename(filename)
+    client = _client()
+    exists = (
+        client.table("knowledge_points")
+        .select("code")
+        .eq("code", code)
+        .limit(1)
+        .execute()
+    )
+    if not exists.data:
+        raise ValueError(f"知识点 {code} 不存在，请先维护编号。")
+    if not powerpoint_available():
+        raise ValueError("本机未安装 PowerPoint，无法把课件转成 PDF。")
+    job_id = uuid.uuid4().hex
+    _save_job(
+        _job_payload(
+            job_id,
+            stage="received",
+            percent=32,
+            message="课件已收到，开始转换为 PDF。",
+        )
+    )
+    worker = threading.Thread(
+        target=_run_courseware_job,
+        args=(job_id, code, filename, data, title),
+        name=f"cw-upload-{job_id[:8]}",
+        daemon=True,
+    )
+    worker.start()
+    return job_id
 
 
 def upload_courseware(

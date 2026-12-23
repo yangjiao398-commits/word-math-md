@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import socket
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -501,13 +504,188 @@ def paper_filter_options() -> dict[str, list[str]]:
     return {
         "provinces": list(PAPER_PROVINCES),
         "gaokao_papers": list(PAPER_GAOKAO_PAPERS),
+        "semesters": list(PAPER_SEMESTERS),
+        "exam_types": list(PAPER_EXAM_TYPES),
     }
 
 
-_CLIENT_LOCAL = threading.local()
+def paper_search_blob(paper: dict[str, Any]) -> str:
+    return " ".join(
+        str(paper.get(key) or "")
+        for key in ("title", "paper_code", "source_filename")
+    )
+
+
+def infer_paper_semester(paper: dict[str, Any]) -> str:
+    stored = str(paper.get("semester") or "").strip()
+    if stored:
+        return stored
+    blob = paper_search_blob(paper)
+    for semester in PAPER_SEMESTERS:
+        if _title_matches_semester(blob, semester):
+            return semester
+    return ""
+
+
+def infer_paper_exam_type(paper: dict[str, Any]) -> str:
+    stored = str(paper.get("exam_type") or "").strip()
+    if stored:
+        return stored
+    blob = paper_search_blob(paper)
+    for exam_type in PAPER_EXAM_TYPES:
+        if exam_type in blob:
+            return exam_type
+    return ""
+
+
+def _title_matches_semester(blob: str, semester: str) -> bool:
+    if semester in blob:
+        return True
+    short = semester.replace("学期", "")
+    if short and short in blob:
+        return True
+    grade = semester[:2]
+    half = "上学期" if semester.endswith("上学期") else "下学期"
+    return grade in blob and half in blob
+
+
+def paper_matches_list_filters(
+    paper: dict[str, Any],
+    *,
+    q: str | None = None,
+    semester: str | None = None,
+    exam_type: str | None = None,
+) -> bool:
+    keyword = (q or "").strip().lower()
+    if keyword and keyword not in paper_search_blob(paper).lower():
+        return False
+    semester_n = normalize_paper_semester(semester)
+    if semester_n and infer_paper_semester(paper) != semester_n:
+        return False
+    exam_type_n = normalize_paper_exam_type(exam_type)
+    if exam_type_n and infer_paper_exam_type(paper) != exam_type_n:
+        return False
+    return True
+
+
+_CLIENT = None
+_CLIENT_KEY = None
+_CLIENT_GEN = None
+_CLIENT_GENERATION = 0
+_CLIENT_GENERATION_LOCK = threading.Lock()
+_CLIENT_LOCK = threading.Lock()
+_KEEPALIVE_STARTED = False
+_TRANSIENT_ERROR_MARKERS = (
+    "getaddrinfo",
+    "10060",
+    "10035",
+    "10054",
+    "timed out",
+    "timeout",
+    "temporarily unavailable",
+    "connection reset",
+    "connection aborted",
+    "connection refused",
+    "network is unreachable",
+    "server disconnected",
+    "remoteprotocolerror",
+    "connecterror",
+    "connecttimeout",
+    "readtimeout",
+    "pooltimeout",
+)
+
+
+def _close_http_client(client) -> None:
+    if client is None:
+        return
+    http = getattr(getattr(client, "options", None), "httpx_client", None)
+    if http is None:
+        return
+    try:
+        http.close()
+    except Exception:
+        return
+
+
+def _drop_local_client() -> None:
+    global _CLIENT, _CLIENT_KEY, _CLIENT_GEN
+    with _CLIENT_LOCK:
+        client = _CLIENT
+        _CLIENT = None
+        _CLIENT_KEY = None
+        _CLIENT_GEN = None
+    _close_http_client(client)
+
+
+def reset_clients() -> None:
+    """Drop cached Supabase clients so the next call opens a fresh connection."""
+    global _CLIENT_GENERATION
+    with _CLIENT_GENERATION_LOCK:
+        _CLIENT_GENERATION += 1
+    _drop_local_client()
+
+
+def _is_transient_supabase_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    name = type(exc).__name__.lower()
+    if name in {
+        "connecterror",
+        "connecttimeout",
+        "readtimeout",
+        "writetimeout",
+        "pooltimeout",
+        "networkerror",
+        "remoteprotocolerror",
+    }:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+def call_with_supabase_retry(fn, *, attempts: int = 3):
+    last: BaseException | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            return fn()
+        except Exception as exc:
+            last = exc
+            if attempt >= attempts - 1 or not _is_transient_supabase_error(exc):
+                raise
+            reset_clients()
+            time.sleep(0.15 * (attempt + 1))
+    assert last is not None
+    raise last
+
+
+def warm_exam_bank() -> None:
+    def ping() -> None:
+        _client().table("papers").select("id").limit(1).execute()
+
+    call_with_supabase_retry(ping)
+
+
+def start_exam_bank_keepalive(interval: float = 25.0) -> None:
+    """Keep the shared Supabase connection warm so opening a paper does not reconnect."""
+    global _KEEPALIVE_STARTED
+    if _KEEPALIVE_STARTED:
+        return
+    _KEEPALIVE_STARTED = True
+
+    def loop() -> None:
+        while True:
+            try:
+                warm_exam_bank()
+            except Exception:
+                pass
+            time.sleep(interval)
+
+    threading.Thread(target=loop, daemon=True).start()
 
 
 def _client():
+    global _CLIENT, _CLIENT_KEY, _CLIENT_GEN
     _load_env()
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -516,15 +694,176 @@ def _client():
             "未配置题库。请在 .env 中设置 SUPABASE_URL 与 SUPABASE_SERVICE_ROLE_KEY。"
         )
     wanted = (url, key)
-    cached = getattr(_CLIENT_LOCAL, "client", None)
-    if cached is not None and getattr(_CLIENT_LOCAL, "key", None) == wanted:
-        return cached
+    generation = _CLIENT_GENERATION
+    with _CLIENT_LOCK:
+        if (
+            _CLIENT is not None
+            and _CLIENT_KEY == wanted
+            and _CLIENT_GEN == generation
+        ):
+            return _CLIENT
+    _drop_local_client()
+    import httpx
     from supabase import create_client
+    from supabase.lib.client_options import SyncClientOptions
 
-    client = create_client(url, key)
-    _CLIENT_LOCAL.client = client
-    _CLIENT_LOCAL.key = wanted
-    return client
+    # Local HTTP_PROXY slows or stalls HTTPS calls to Supabase. Talk to it directly.
+    # Slow handshakes still succeed; hung ones fail before the old 30s wait.
+    http = httpx.Client(
+        transport=_supabase_transport(),
+        trust_env=False,
+        timeout=httpx.Timeout(connect=8.0, read=30.0, write=30.0, pool=8.0),
+    )
+    client = create_client(url, key, options=SyncClientOptions(httpx_client=http))
+    with _CLIENT_LOCK:
+        if (
+            _CLIENT is not None
+            and _CLIENT_KEY == wanted
+            and _CLIENT_GEN == generation
+        ):
+            _close_http_client(client)
+            return _CLIENT
+        _CLIENT = client
+        _CLIENT_KEY = wanted
+        _CLIENT_GEN = generation
+        return client
+
+
+_LAST_GOOD_ADDR: dict[tuple[str, int], tuple] = {}
+_LAST_GOOD_LOCK = threading.Lock()
+_HAPPY_EYEBALLS_DELAY = 0.25
+
+
+def _ordered_connect_targets(host: str, port: int) -> list[tuple]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    targets: list[tuple] = []
+    seen: set[tuple] = set()
+    for family, socktype, proto, _canon, sockaddr in infos:
+        key = (family, sockaddr)
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append((family, socktype, proto, sockaddr))
+    with _LAST_GOOD_LOCK:
+        preferred = _LAST_GOOD_ADDR.get((host, port))
+    if preferred is not None:
+        targets.sort(key=lambda item: 0 if item[3] == preferred else 1)
+    return targets
+
+
+def _remember_good_addr(host: str, port: int, sockaddr: tuple) -> None:
+    with _LAST_GOOD_LOCK:
+        _LAST_GOOD_ADDR[(host, port)] = sockaddr
+
+
+class _HappyEyeballsBackend:
+    """Race Supabase A records so one unreachable IP cannot stall every new connection."""
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options=None,
+    ):
+        from httpcore._backends.sync import SyncStream
+        from httpcore._exceptions import ConnectError, ConnectTimeout
+
+        if socket_options is None:
+            socket_options = []
+        try:
+            targets = _ordered_connect_targets(host, int(port))
+        except OSError as exc:
+            raise ConnectError(str(exc)) from exc
+        if not targets:
+            raise ConnectError(f"无法解析 {host}")
+
+        winner: dict[str, object] = {}
+        errors: list[BaseException] = []
+        done = threading.Event()
+        wait_s = 8.0 if timeout is None else float(timeout)
+
+        def attempt(target: tuple, delay: float) -> None:
+            if delay and done.wait(delay):
+                return
+            family, socktype, proto, sockaddr = target
+            sock = socket.socket(family, socktype, proto)
+            try:
+                sock.settimeout(wait_s)
+                if local_address:
+                    sock.bind((local_address, 0))
+                sock.connect(sockaddr)
+                for option in socket_options:
+                    sock.setsockopt(*option)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                if done.is_set():
+                    sock.close()
+                    return
+                winner["sock"] = sock
+                winner["addr"] = sockaddr
+                done.set()
+            except Exception as exc:
+                errors.append(exc)
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+        threads = []
+        for index, target in enumerate(targets):
+            thread = threading.Thread(
+                target=attempt,
+                args=(target, _HAPPY_EYEBALLS_DELAY * index),
+                daemon=True,
+            )
+            thread.start()
+            threads.append(thread)
+
+        deadline = time.monotonic() + wait_s + _HAPPY_EYEBALLS_DELAY * max(0, len(targets) - 1)
+        while time.monotonic() < deadline:
+            if "sock" in winner:
+                break
+            if all(not thread.is_alive() for thread in threads):
+                break
+            time.sleep(0.02)
+
+        sock = winner.get("sock")
+        if sock is None:
+            last = errors[-1] if errors else TimeoutError("连接超时")
+            if isinstance(last, socket.timeout) or isinstance(last, TimeoutError):
+                raise ConnectTimeout(str(last)) from last
+            raise ConnectError(str(last)) from last
+        _remember_good_addr(host, int(port), winner["addr"])  # type: ignore[arg-type]
+        return SyncStream(sock)
+
+    def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options=None):
+        from httpcore._backends.sync import SyncBackend
+
+        return SyncBackend().connect_unix_socket(
+            path, timeout=timeout, socket_options=socket_options
+        )
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def _supabase_transport():
+    import httpx
+
+    transport = httpx.HTTPTransport(
+        trust_env=False,
+        limits=httpx.Limits(
+            max_connections=20,
+            max_keepalive_connections=10,
+            keepalive_expiry=120.0,
+        ),
+    )
+    try:
+        transport._pool._network_backend = _HappyEyeballsBackend()
+    except Exception:
+        return transport
+    return transport
 
 
 def public_asset_url(storage_key: str) -> str:
@@ -816,6 +1155,30 @@ def import_parsed_paper(
     }
 
 
+def normalize_source_filename(filename: str | None) -> str:
+    return Path(filename or "").name.strip()
+
+
+def find_papers_by_source_filename(filename: str | None) -> list[dict[str, Any]]:
+    name = normalize_source_filename(filename)
+    if not name:
+        return []
+    client = _client()
+    res = (
+        client.table("papers")
+        .select("id,paper_code,title,source_filename,updated_at")
+        .limit(2000)
+        .execute()
+    )
+    wanted = name.casefold()
+    matches: list[dict[str, Any]] = []
+    for row in res.data or []:
+        stored = normalize_source_filename(row.get("source_filename"))
+        if stored and stored.casefold() == wanted:
+            matches.append(row)
+    return matches
+
+
 def import_markdown_file(
     path: Path,
     *,
@@ -841,10 +1204,13 @@ def import_markdown_file(
 
 
 def list_papers(
-    limit: int = 50,
+    limit: int = 200,
     *,
     province: str | None = None,
     gaokao_paper: str | None = None,
+    q: str | None = None,
+    semester: str | None = None,
+    exam_type: str | None = None,
 ) -> list[dict[str, Any]]:
     client = _client()
     query = (
@@ -860,7 +1226,11 @@ def list_papers(
     if gaokao_n:
         query = query.eq("gaokao_paper", gaokao_n)
     res = query.execute()
-    rows = list(res.data or [])
+    rows = [
+        row
+        for row in list(res.data or [])
+        if paper_matches_list_filters(row, q=q, semester=semester, exam_type=exam_type)
+    ]
     for row in rows:
         count = (
             client.table("questions")
@@ -1012,49 +1382,141 @@ def delete_paper(paper_id: str) -> dict[str, Any]:
 
 
 def get_paper_questions(paper_id: str) -> dict[str, Any]:
-    client = _client()
-    paper = (
-        client.table("papers")
-        .select(
-            "id,paper_code,title,source_filename,source_md,semester,exam_type,"
-            "province,gaokao_paper,created_at,updated_at"
-        )
-        .eq("id", paper_id)
-        .single()
+    return call_with_supabase_retry(lambda: _load_paper_questions(paper_id))
+
+
+_PAPER_DETAIL_SELECT = (
+    "id,paper_code,title,source_filename,source_md,semester,exam_type,"
+    "province,gaokao_paper,created_at,updated_at"
+)
+_QUESTION_DETAIL_SELECT = (
+    "id,question_no,sort_order,type_code,stem_md,stem_text,score,"
+    "answer_md,analysis_md,solution_md,knowledge_codes,extra"
+)
+_QUESTION_NESTED_SELECT = (
+    _QUESTION_DETAIL_SELECT
+    + ",question_options(question_id,label,content_md,sort_order),"
+    + "question_knowledge_points(question_id,knowledge_code,sort_order,"
+    + "knowledge_points(code,description,semester,major_category,minor_category))"
+)
+
+
+def _nested_knowledge_meta(link: dict[str, Any]) -> dict[str, Any]:
+    nested = link.get("knowledge_points")
+    if isinstance(nested, list):
+        nested = nested[0] if nested else {}
+    return nested if isinstance(nested, dict) else {}
+
+
+def _assemble_nested_questions(qrows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
+    assembled: list[dict[str, Any]] = []
+    missing_meta: set[str] = set()
+    for raw in qrows:
+        row = dict(raw)
+        options = list(row.pop("question_options", None) or [])
+        options.sort(key=lambda item: item.get("sort_order") or 0)
+        links = list(row.pop("question_knowledge_points", None) or [])
+        links.sort(key=lambda item: item.get("sort_order") or 0)
+        points = []
+        for link in links:
+            meta = _nested_knowledge_meta(link)
+            code = str(link.get("knowledge_code") or meta.get("code") or "")
+            if code and not (meta.get("description") or meta.get("code")):
+                missing_meta.add(code)
+            points.append(
+                {
+                    "code": code,
+                    "description": meta.get("description") or "",
+                    "semester": meta.get("semester") or "",
+                    "major_category": meta.get("major_category") or "",
+                    "minor_category": meta.get("minor_category") or "",
+                    "sort_order": link.get("sort_order", 0),
+                }
+            )
+        row["options"] = options
+        row["knowledge_points"] = points
+        row["knowledge_codes"] = row.get("knowledge_codes") or [item["code"] for item in points]
+        assembled.append(row)
+    return assembled, missing_meta
+
+
+def _fill_missing_knowledge_meta(client, qrows: list[dict[str, Any]], codes: set[str]) -> None:
+    if not codes:
+        return
+    kps = (
+        client.table("knowledge_points")
+        .select("code,description,semester,major_category,minor_category")
+        .in_("code", sorted(codes))
         .execute()
     )
-    questions = (
-        client.table("questions")
-        .select(
-            "id,question_no,sort_order,type_code,stem_md,stem_text,score,"
-            "answer_md,analysis_md,solution_md,knowledge_codes,extra"
+    meta_by_code = {
+        row["code"]: row
+        for row in (kps.data or [])
+        if row.get("code")
+    }
+    for question in qrows:
+        for point in question.get("knowledge_points") or []:
+            meta = meta_by_code.get(point.get("code") or "")
+            if not meta:
+                continue
+            point["description"] = meta.get("description") or point.get("description") or ""
+            point["semester"] = meta.get("semester") or point.get("semester") or ""
+            point["major_category"] = meta.get("major_category") or point.get("major_category") or ""
+            point["minor_category"] = meta.get("minor_category") or point.get("minor_category") or ""
+
+
+def _load_paper_questions_separately(client, paper_id: str) -> dict[str, Any]:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paper_future = pool.submit(
+            lambda: (
+                client.table("papers")
+                .select(_PAPER_DETAIL_SELECT)
+                .eq("id", paper_id)
+                .single()
+                .execute()
+            )
         )
-        .eq("paper_id", paper_id)
-        .order("sort_order")
-        .execute()
-    )
+        questions_future = pool.submit(
+            lambda: (
+                client.table("questions")
+                .select(_QUESTION_DETAIL_SELECT)
+                .eq("paper_id", paper_id)
+                .order("sort_order")
+                .execute()
+            )
+        )
+        paper = paper_future.result()
+        questions = questions_future.result()
     qrows = list(questions.data or [])
     ids = [q["id"] for q in qrows]
     options_by_q: dict[str, list] = {qid: [] for qid in ids}
+    links = None
     if ids:
-        opts = (
-            client.table("question_options")
-            .select("question_id,label,content_md,sort_order")
-            .in_("question_id", ids)
-            .order("sort_order")
-            .execute()
-        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            opts_future = pool.submit(
+                lambda: (
+                    client.table("question_options")
+                    .select("question_id,label,content_md,sort_order")
+                    .in_("question_id", ids)
+                    .order("sort_order")
+                    .execute()
+                )
+            )
+            links_future = pool.submit(
+                lambda: (
+                    client.table("question_knowledge_points")
+                    .select("question_id,knowledge_code,sort_order")
+                    .in_("question_id", ids)
+                    .order("sort_order")
+                    .execute()
+                )
+            )
+            opts = opts_future.result()
+            links = links_future.result()
         for opt in opts.data or []:
             options_by_q.setdefault(opt["question_id"], []).append(opt)
     links_by_q: dict[str, list] = {qid: [] for qid in ids}
-    if ids:
-        links = (
-            client.table("question_knowledge_points")
-            .select("question_id,knowledge_code,sort_order")
-            .in_("question_id", ids)
-            .order("sort_order")
-            .execute()
-        )
+    if ids and links is not None:
         codes = sorted(
             {row["knowledge_code"] for row in (links.data or []) if row.get("knowledge_code")}
         )
@@ -1094,6 +1556,44 @@ def get_paper_questions(paper_id: str) -> dict[str, Any]:
             item["code"] for item in q["knowledge_points"]
         ]
     return {"paper": paper.data, "questions": qrows}
+
+
+def _load_paper_questions(paper_id: str) -> dict[str, Any]:
+    client = _client()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paper_future = pool.submit(
+                lambda: (
+                    client.table("papers")
+                    .select(_PAPER_DETAIL_SELECT)
+                    .eq("id", paper_id)
+                    .single()
+                    .execute()
+                )
+            )
+            questions_future = pool.submit(
+                lambda: (
+                    client.table("questions")
+                    .select(_QUESTION_NESTED_SELECT)
+                    .eq("paper_id", paper_id)
+                    .order("sort_order")
+                    .execute()
+                )
+            )
+            paper = paper_future.result()
+            questions = questions_future.result()
+        qrows = list(questions.data or [])
+        nested_ok = (not qrows) or all(
+            "question_options" in row and "question_knowledge_points" in row for row in qrows
+        )
+        if nested_ok:
+            assembled, missing_meta = _assemble_nested_questions(qrows)
+            _fill_missing_knowledge_meta(client, assembled, missing_meta)
+            return {"paper": paper.data, "questions": assembled}
+    except Exception as exc:
+        if _is_transient_supabase_error(exc):
+            raise
+    return _load_paper_questions_separately(client, paper_id)
 
 
 def _variant_title(title: str) -> str:
@@ -1690,6 +2190,112 @@ def list_knowledge_points(limit: int = 500) -> list[dict[str, Any]]:
     return list(res.data or [])
 
 
+def _select_all(table: str, columns: str) -> list[dict[str, Any]]:
+    client = _client()
+    rows: list[dict[str, Any]] = []
+    start = 0
+    page = 1000
+    while True:
+        query = client.table(table).select(columns)
+        if hasattr(query, "range"):
+            res = query.range(start, start + page - 1).execute()
+        else:
+            res = query.execute()
+            return list(res.data or [])
+        chunk = list(res.data or [])
+        rows.extend(chunk)
+        if len(chunk) < page:
+            break
+        start += page
+    return rows
+
+
+def auto_link_untagged_knowledge(paper_id: str | None = None) -> dict[str, Any]:
+    """Link untagged questions from their solution text. Existing links stay unchanged."""
+    from word_math_md.knowledge_match import (
+        explanation_text,
+        match_knowledge_codes,
+        question_already_linked,
+    )
+
+    if paper_id and not re.fullmatch(r"[0-9a-fA-F-]{36}", paper_id):
+        raise ValueError("无效的试卷 id")
+
+    papers = _select_all("papers", "id,title,semester,exam_type,source_filename,paper_code")
+    if paper_id:
+        papers = [row for row in papers if str(row.get("id") or "") == paper_id]
+        if not papers:
+            raise ValueError("试卷不存在")
+    paper_by_id = {str(row.get("id") or ""): row for row in papers}
+    questions = _select_all(
+        "questions",
+        "id,paper_id,question_no,solution_md,analysis_md,knowledge_codes",
+    )
+    if paper_id:
+        questions = [row for row in questions if str(row.get("paper_id") or "") == paper_id]
+    links = _select_all("question_knowledge_points", "question_id,knowledge_code")
+    linked_ids = {str(row.get("question_id") or "") for row in links if row.get("question_id")}
+    catalog = list_knowledge_points(limit=2000)
+    catalog_codes = {str(row.get("code") or "") for row in catalog}
+
+    skipped = 0
+    unmatched = 0
+    no_text = 0
+    pending: list[tuple[str, list[str]]] = []
+    for question in questions:
+        if question_already_linked(question, linked_ids):
+            skipped += 1
+            continue
+        text = explanation_text(question)
+        if not text:
+            no_text += 1
+            unmatched += 1
+            continue
+        paper = paper_by_id.get(str(question.get("paper_id") or ""), {})
+        codes = [
+            code
+            for code in match_knowledge_codes(
+                text,
+                catalog,
+                semester=infer_paper_semester(paper),
+            )
+            if code in catalog_codes
+        ]
+        if not codes:
+            unmatched += 1
+            continue
+        pending.append((str(question.get("id") or ""), codes))
+
+    client = _client()
+    linked = 0
+    for start in range(0, len(pending), 80):
+        chunk = pending[start : start + 80]
+        rows = []
+        for question_id, codes in chunk:
+            for index, code in enumerate(codes):
+                rows.append(
+                    {
+                        "question_id": question_id,
+                        "knowledge_code": code,
+                        "sort_order": index,
+                    }
+                )
+        if rows:
+            client.table("question_knowledge_points").insert(rows).execute()
+        for question_id, codes in chunk:
+            client.table("questions").update({"knowledge_codes": codes}).eq("id", question_id).execute()
+            linked += 1
+
+    return {
+        "paper_count": len(papers),
+        "question_count": len(questions),
+        "skipped": skipped,
+        "linked": linked,
+        "unmatched": unmatched,
+        "no_text": no_text,
+    }
+
+
 def set_question_knowledge_points(
     question_id: str,
     items: list[ParsedKnowledge] | list[dict[str, Any]] | list[str],
@@ -1709,25 +2315,32 @@ def set_question_knowledge_points(
         codes.append(code)
 
     client = _client()
-    found = (
-        client.table("questions")
-        .select("id")
-        .eq("id", question_id)
-        .limit(1)
-        .execute()
-    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        found_future = pool.submit(
+            lambda: (
+                client.table("questions")
+                .select("id")
+                .eq("id", question_id)
+                .limit(1)
+                .execute()
+            )
+        )
+        meta_future = None
+        if codes:
+            meta_future = pool.submit(
+                lambda: (
+                    client.table("knowledge_points")
+                    .select("code,description,semester,major_category,minor_category")
+                    .in_("code", codes)
+                    .execute()
+                )
+            )
+        found = found_future.result()
+        meta_rows = meta_future.result().data if meta_future is not None else []
     if not found.data:
         raise ValueError("题目不存在")
 
-    meta_by_code: dict[str, dict[str, str]] = {}
-    if codes:
-        rows = (
-            client.table("knowledge_points")
-            .select("code,description,semester,major_category,minor_category")
-            .in_("code", codes)
-            .execute()
-        )
-        meta_by_code = {row["code"]: row for row in (rows.data or [])}
+    meta_by_code = {row["code"]: row for row in (meta_rows or [])}
     linked = [code for code in codes if code in meta_by_code]
 
     client.table("question_knowledge_points").delete().eq("question_id", question_id).execute()

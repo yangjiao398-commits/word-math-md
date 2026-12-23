@@ -401,8 +401,18 @@ def slim_papers(
     *,
     province: str | None = None,
     gaokao_paper: str | None = None,
+    q: str | None = None,
+    semester: str | None = None,
+    exam_type: str | None = None,
 ) -> list[dict[str, Any]]:
-    rows = list_papers(limit=80, province=province, gaokao_paper=gaokao_paper)
+    rows = list_papers(
+        limit=200,
+        province=province,
+        gaokao_paper=gaokao_paper,
+        q=q,
+        semester=semester,
+        exam_type=exam_type,
+    )
     out = []
     for p in rows:
         out.append(

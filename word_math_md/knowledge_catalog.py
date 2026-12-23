@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -48,45 +49,31 @@ def parse_catalog_text(text: str) -> list[ParsedKnowledge]:
     return out
 
 
-def list_catalog(limit: int = 2000) -> list[dict[str, Any]]:
-    rows = list_knowledge_points(limit=limit)
-    client = _client()
-    links = (
-        client.table("question_knowledge_points")
-        .select("knowledge_code")
-        .execute()
-    )
+def _count_codes(client, table: str) -> dict[str, int]:
+    try:
+        res = client.table(table).select("knowledge_code").execute()
+    except Exception:
+        if table == "question_knowledge_points":
+            raise
+        return {}
     counts: dict[str, int] = {}
-    for row in links.data or []:
+    for row in res.data or []:
         code = row.get("knowledge_code")
         if code:
             counts[code] = counts.get(code, 0) + 1
-    anim_counts: dict[str, int] = {}
-    try:
-        anims = (
-            client.table("knowledge_geogebra_animations")
-            .select("knowledge_code")
-            .execute()
-        )
-        for row in anims.data or []:
-            code = row.get("knowledge_code")
-            if code:
-                anim_counts[code] = anim_counts.get(code, 0) + 1
-    except Exception:
-        anim_counts = {}
-    cw_counts: dict[str, int] = {}
-    try:
-        cws = (
-            client.table("knowledge_point_courseware")
-            .select("knowledge_code")
-            .execute()
-        )
-        for row in cws.data or []:
-            code = row.get("knowledge_code")
-            if code:
-                cw_counts[code] = cw_counts.get(code, 0) + 1
-    except Exception:
-        cw_counts = {}
+    return counts
+
+
+def list_catalog(limit: int = 2000) -> list[dict[str, Any]]:
+    client = _client()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        link_future = pool.submit(_count_codes, client, "question_knowledge_points")
+        anim_future = pool.submit(_count_codes, client, "knowledge_geogebra_animations")
+        cw_future = pool.submit(_count_codes, client, "knowledge_point_courseware")
+        rows = list_knowledge_points(limit)
+        counts = link_future.result()
+        anim_counts = anim_future.result()
+        cw_counts = cw_future.result()
     for row in rows:
         row["question_count"] = counts.get(row["code"], 0)
         row["animation_count"] = anim_counts.get(row["code"], 0)

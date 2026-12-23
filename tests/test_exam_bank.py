@@ -17,9 +17,13 @@ from word_math_md.exam_bank import (
     extract_options,
     guess_type,
     normalize_gaokao_paper,
+    find_papers_by_source_filename,
+    infer_paper_exam_type,
+    infer_paper_semester,
     normalize_paper_exam_type,
     normalize_paper_province,
     normalize_paper_semester,
+    paper_matches_list_filters,
     parse_knowledge_points,
     parse_markdown_paper,
     questions_to_markdown,
@@ -279,6 +283,7 @@ class _FakeQuery:
         self._payload = None
         self._conflict = ""
         self._order = None
+        self._single = False
 
     def select(self, *_a, **_k):
         return self
@@ -292,6 +297,13 @@ class _FakeQuery:
         return self
 
     def limit(self, _n):
+        return self
+
+    def single(self):
+        self._single = True
+        return self
+
+    def range(self, _start, _end):
         return self
 
     def order(self, column, desc=False):
@@ -333,10 +345,14 @@ class _FakeQuery:
             self.client.deletes.append(self.name)
             return _FakeResult([])
         if self._op == "insert":
-            item = dict(self._payload)
-            item.setdefault("id", str(uuid.uuid4()))
-            rows.append(item)
-            return _FakeResult([item])
+            payload = self._payload if isinstance(self._payload, list) else [self._payload]
+            saved = []
+            for raw in payload:
+                item = dict(raw)
+                item.setdefault("id", str(uuid.uuid4()))
+                rows.append(item)
+                saved.append(item)
+            return _FakeResult(saved)
         if self._op == "update":
             matched = []
             for row in rows:
@@ -358,6 +374,8 @@ class _FakeQuery:
         if self._order:
             column, desc = self._order
             filtered.sort(key=lambda row: row.get(column) or 0, reverse=desc)
+        if self._single:
+            return _FakeResult(filtered[0] if filtered else None)
         return _FakeResult(filtered)
 
 
@@ -523,7 +541,7 @@ def test_supabase_client_is_reused_on_one_thread_and_not_shared(monkeypatch):
 
     created = []
 
-    def fake_create(url, key):
+    def fake_create(url, key, options=None):
         client = object()
         created.append(client)
         return client
@@ -532,8 +550,7 @@ def test_supabase_client_is_reused_on_one_thread_and_not_shared(monkeypatch):
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
     monkeypatch.setattr(exam_bank, "_load_env", lambda: None)
     monkeypatch.setattr("supabase.create_client", fake_create)
-    exam_bank._CLIENT_LOCAL.client = None
-    exam_bank._CLIENT_LOCAL.key = None
+    exam_bank.reset_clients()
 
     first = exam_bank._client()
     second = exam_bank._client()
@@ -549,8 +566,209 @@ def test_supabase_client_is_reused_on_one_thread_and_not_shared(monkeypatch):
     thread.start()
     thread.join()
     assert other[0] is other[1]
-    assert other[0] is not first
-    assert len(created) == 2
+    assert other[0] is first
+    assert len(created) == 1
+
+
+def test_ordered_connect_targets_prefers_last_good_address(monkeypatch):
+    from word_math_md import exam_bank
+
+    infos = [
+        (2, 1, 6, "", ("1.1.1.1", 443)),
+        (2, 1, 6, "", ("2.2.2.2", 443)),
+    ]
+    monkeypatch.setattr(exam_bank.socket, "getaddrinfo", lambda *args, **kwargs: infos)
+    exam_bank._LAST_GOOD_ADDR.clear()
+    first = exam_bank._ordered_connect_targets("example.supabase.co", 443)
+    assert [item[3][0] for item in first] == ["1.1.1.1", "2.2.2.2"]
+    exam_bank._remember_good_addr("example.supabase.co", 443, ("2.2.2.2", 443))
+    second = exam_bank._ordered_connect_targets("example.supabase.co", 443)
+    assert [item[3][0] for item in second] == ["2.2.2.2", "1.1.1.1"]
+
+
+def test_import_markdown_api_asks_before_duplicate_filename(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from word_math_md import server
+
+    monkeypatch.setattr(server, "exam_bank_configured", lambda: True)
+    monkeypatch.setattr(
+        server,
+        "find_papers_by_source_filename",
+        lambda name: [
+            {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "paper_code": "SZ-01",
+                "title": "已有卷",
+                "source_filename": "dup.md",
+            }
+        ]
+        if str(name).lower().endswith("dup.md")
+        else [],
+    )
+    imported = {"count": 0}
+
+    def fake_import(*_args, **_kwargs):
+        imported["count"] += 1
+        return {
+            "paper_id": "11111111-1111-1111-1111-111111111111",
+            "paper_code": "SZ-01",
+            "title": "已有卷",
+            "question_count": 1,
+            "asset_count": 0,
+            "replaced": True,
+            "questions": [],
+        }
+
+    monkeypatch.setattr(server, "import_markdown_file", fake_import)
+    client = TestClient(server.app)
+    files = {"file": ("dup.md", b"# paper\n\n1. hello\n", "text/markdown")}
+
+    blocked = client.post("/api/exam-bank/import-markdown", files=files)
+    assert blocked.status_code == 409
+    assert blocked.json()["duplicate"] is True
+    assert imported["count"] == 0
+
+    confirmed = client.post(
+        "/api/exam-bank/import-markdown",
+        files=files,
+        data={"confirm_duplicate": "1"},
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["ok"] is True
+    assert imported["count"] == 1
+
+    fresh = client.post(
+        "/api/exam-bank/import-markdown",
+        files={"file": ("fresh.md", b"# paper\n\n1. hello\n", "text/markdown")},
+    )
+    assert fresh.status_code == 200
+    assert imported["count"] == 2
+
+
+def test_find_papers_by_source_filename_matches_case_insensitively(monkeypatch):
+    client = _FakeClient(
+        {
+            "papers": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "paper_code": "SZ-01",
+                    "title": "深圳中学期中",
+                    "source_filename": "深圳中学期中.md",
+                },
+                {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "paper_code": "SZ-02",
+                    "title": "另一套",
+                    "source_filename": "other.md",
+                },
+            ]
+        }
+    )
+    monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)
+    matches = find_papers_by_source_filename(r"C:\papers\深圳中学期中.MD")
+    assert [row["paper_code"] for row in matches] == ["SZ-01"]
+    assert find_papers_by_source_filename("missing.md") == []
+    assert find_papers_by_source_filename("") == []
+
+
+def test_paper_list_filters_match_title_when_metadata_empty():
+    untitled = {
+        "title": "精品解析：广东省深圳第二外国语学校2025-2026学年高一上学期期中考试数学试题",
+        "paper_code": "sz-midterm",
+        "semester": "",
+        "exam_type": "",
+    }
+    monthly = {
+        "title": "精品解析：广东省深圳市宝安中学2024-2025学年高一上学期10月月考数学试卷",
+        "paper_code": "baoan-monthly",
+        "semester": "",
+        "exam_type": "",
+    }
+    stored = {
+        "title": "题库连通测试卷",
+        "paper_code": "probe",
+        "semester": "高一上学期",
+        "exam_type": "月考",
+    }
+    assert infer_paper_semester(untitled) == "高一上学期"
+    assert infer_paper_exam_type(untitled) == "期中"
+    assert infer_paper_exam_type(monthly) == "月考"
+    assert infer_paper_semester(stored) == "高一上学期"
+    assert infer_paper_exam_type(stored) == "月考"
+    assert paper_matches_list_filters(untitled, q="第二外国语")
+    assert paper_matches_list_filters(untitled, semester="高一上学期", exam_type="期中")
+    assert not paper_matches_list_filters(untitled, exam_type="月考")
+    assert paper_matches_list_filters(monthly, q="宝安", exam_type="月考")
+    assert paper_matches_list_filters(stored, semester="高一上学期", exam_type="月考")
+    assert not paper_matches_list_filters(stored, q="期中")
+
+
+def test_get_paper_questions_loads_links_without_waiting_on_each_query(monkeypatch):
+    from word_math_md.exam_bank import get_paper_questions
+
+    paper_id = "11111111-1111-1111-1111-111111111111"
+    question_id = "22222222-2222-2222-2222-222222222222"
+    client = _FakeClient(
+        {
+            "papers": [{"id": paper_id, "paper_code": "demo", "title": "测试卷", "source_md": "1. 题"}],
+            "questions": [
+                {
+                    "id": question_id,
+                    "paper_id": paper_id,
+                    "question_no": 1,
+                    "sort_order": 1,
+                    "knowledge_codes": ["1.1"],
+                }
+            ],
+            "question_options": [{"question_id": question_id, "label": "A", "sort_order": 1}],
+            "question_knowledge_points": [
+                {"question_id": question_id, "knowledge_code": "1.1", "sort_order": 0}
+            ],
+            "knowledge_points": [{"code": "1.1", "description": "集合", "semester": "高一上"}],
+        }
+    )
+    monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)
+    out = get_paper_questions(paper_id)
+    assert out["paper"]["title"] == "测试卷"
+    assert out["questions"][0]["options"][0]["label"] == "A"
+    assert out["questions"][0]["knowledge_points"][0]["code"] == "1.1"
+    assert out["questions"][0]["knowledge_points"][0]["description"] == "集合"
+
+
+def test_assemble_nested_questions_keeps_options_and_knowledge_points():
+    from word_math_md.exam_bank import _assemble_nested_questions
+
+    rows, missing = _assemble_nested_questions(
+        [
+            {
+                "id": "q1",
+                "question_no": 1,
+                "knowledge_codes": ["1.1"],
+                "question_options": [
+                    {"label": "B", "content_md": "2", "sort_order": 2},
+                    {"label": "A", "content_md": "1", "sort_order": 1},
+                ],
+                "question_knowledge_points": [
+                    {
+                        "knowledge_code": "1.1",
+                        "sort_order": 0,
+                        "knowledge_points": {
+                            "code": "1.1",
+                            "description": "集合",
+                            "semester": "高一上",
+                            "major_category": "预备知识",
+                            "minor_category": "集合",
+                        },
+                    }
+                ],
+            }
+        ]
+    )
+    assert missing == set()
+    assert [opt["label"] for opt in rows[0]["options"]] == ["A", "B"]
+    assert rows[0]["knowledge_points"][0]["description"] == "集合"
+    assert "question_options" not in rows[0]
 
 
 def test_delete_paper_rejects_missing_and_invalid_ids(monkeypatch):
@@ -566,3 +784,105 @@ def test_delete_paper_rejects_missing_and_invalid_ids(monkeypatch):
         raise AssertionError("expected ValueError")
     except ValueError as exc:
         assert "不存在" in str(exc)
+
+
+def test_get_paper_questions_retries_transient_connect_error(monkeypatch):
+    from word_math_md import exam_bank
+
+    calls = {"n": 0, "reset": 0}
+
+    def boom_then_ok(paper_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("[Errno 11001] getaddrinfo failed")
+        return {"paper": {"id": paper_id, "title": "测试卷"}, "questions": []}
+
+    monkeypatch.setattr(exam_bank, "_load_paper_questions", boom_then_ok)
+    monkeypatch.setattr(exam_bank, "reset_clients", lambda: calls.__setitem__("reset", calls["reset"] + 1))
+    monkeypatch.setattr(exam_bank.time, "sleep", lambda _seconds: None)
+
+    out = exam_bank.get_paper_questions("11111111-1111-1111-1111-111111111111")
+    assert out["paper"]["title"] == "测试卷"
+    assert calls["n"] == 2
+    assert calls["reset"] == 1
+
+
+def test_get_paper_questions_does_not_retry_permanent_error(monkeypatch):
+    from word_math_md import exam_bank
+
+    calls = {"n": 0}
+
+    def always_missing(paper_id):
+        calls["n"] += 1
+        raise ValueError("试卷不存在")
+
+    monkeypatch.setattr(exam_bank, "_load_paper_questions", always_missing)
+    monkeypatch.setattr(exam_bank.time, "sleep", lambda _seconds: None)
+    try:
+        exam_bank.get_paper_questions("11111111-1111-1111-1111-111111111111")
+        raise AssertionError("expected ValueError")
+    except ValueError as exc:
+        assert "不存在" in str(exc)
+    assert calls["n"] == 1
+
+
+def test_paper_preview_reuses_cached_parse_and_refreshes_knowledge(monkeypatch, tmp_path):
+    import json
+
+    from word_math_md import server
+
+    paper_id = "11111111-1111-1111-1111-111111111111"
+    question_id = "22222222-2222-2222-2222-222222222222"
+    calls = {"parse": 0}
+    raw = {
+        "paper": {
+            "id": paper_id,
+            "paper_code": "T-01",
+            "title": "测试卷",
+            "source_filename": "t.md",
+            "source_md": "1. 已知 $x>0$",
+        },
+        "questions": [
+            {
+                "id": question_id,
+                "question_no": 1,
+                "type_code": "single",
+                "score": 5,
+                "knowledge_points": [{"code": "1.1", "description": "集合"}],
+                "knowledge_codes": ["1.1"],
+                "analysis_md": "分析",
+                "solution_md": "详解",
+                "extra": {},
+            }
+        ],
+    }
+
+    def fake_parse(src):
+        calls["parse"] += 1
+        data = {
+            "questions": [{"index": 1, "stemHtml": "<p>题</p>"}],
+            "notices": [],
+            "warnings": [],
+            "unresolvedImages": [],
+        }
+        src.with_suffix(src.suffix + ".parse.json").write_text(
+            json.dumps(data), encoding="utf-8"
+        )
+        return data
+
+    monkeypatch.setattr(server, "WORK", tmp_path)
+    monkeypatch.setattr(server, "get_paper_questions", lambda pid: raw)
+    monkeypatch.setattr(server, "parse_markdown_like_gaokao", fake_parse)
+    monkeypatch.setattr("word_math_md.solution_steps.saved_variant_ids", lambda ids: set())
+    monkeypatch.setattr("word_math_md.solution_steps.question_has_steps", lambda question: True)
+
+    first = server.build_paper_preview(paper_id)
+    raw["questions"][0]["knowledge_codes"] = ["1.2"]
+    raw["questions"][0]["knowledge_points"] = [{"code": "1.2", "description": "函数"}]
+    second = server.build_paper_preview(paper_id)
+
+    assert calls["parse"] == 1
+    assert first["questions"][0]["knowledge_codes"] == ["1.1"]
+    assert second["questions"][0]["knowledge_codes"] == ["1.2"]
+    assert second["questions"][0]["question_id"] == question_id
+    assert second["questions"][0]["has_steps"] is True

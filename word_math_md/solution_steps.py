@@ -110,6 +110,18 @@ def step_matches(expect: str, student: str) -> bool:
     return False
 
 
+def question_has_steps(question: dict[str, Any]) -> bool:
+    """True when a question already has steps or can produce them from its text."""
+    if stored_steps(question):
+        return True
+    return bool(
+        extract_steps(
+            str(question.get("analysis_md") or ""),
+            str(question.get("solution_md") or ""),
+        )
+    )
+
+
 def stored_steps(question: dict[str, Any]) -> list[dict[str, Any]]:
     extra = question.get("extra") if isinstance(question.get("extra"), dict) else {}
     steps = extra.get("solution_steps") if isinstance(extra, dict) else None

@@ -26,6 +26,30 @@ def test_daily_round_picks_the_requested_count() -> None:
     assert "a" not in first
 
 
+def test_preview_step_flag_skips_animation_lookup(monkeypatch) -> None:
+    from word_math_md.solution_steps import question_has_steps, source_hash
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("preview should not look up animations")
+
+    monkeypatch.setattr("word_math_md.exam_bank.get_deepseek_animation", boom)
+    analysis = "先看定义域。再比较端点。"
+    solution = "所以选 C。"
+    digest = source_hash(analysis, solution)
+    stored = {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "analysis_md": analysis,
+        "solution_md": solution,
+        "extra": {
+            "solution_steps_hash": digest,
+            "solution_steps": [{"ask": "定义域是什么？", "expect": "x>0"}],
+        },
+    }
+    assert question_has_steps(stored) is True
+    assert question_has_steps({"analysis_md": analysis, "solution_md": solution}) is True
+    assert question_has_steps({"analysis_md": "", "solution_md": ""}) is False
+
+
 def test_steps_keep_four_fields_and_hint_only_asks() -> None:
     from word_math_md.solution_steps import extract_steps
     from word_math_md.step_coach import hint_ask, new_coach, public_coach

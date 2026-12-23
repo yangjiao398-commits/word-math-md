@@ -9,6 +9,7 @@ from word_math_md.knowledge_courseware import (
     convert_ppt_bytes_to_pdf,
     powerpoint_available,
     serialize_courseware,
+    start_courseware_job,
 )
 
 
@@ -19,6 +20,11 @@ def test_safe_filename_accepts_pptx():
 def test_safe_filename_rejects_pdf():
     with pytest.raises(ValueError, match="ppt"):
         _safe_filename("notes.pdf")
+
+
+def test_start_job_rejects_non_ppt_before_upload():
+    with pytest.raises(ValueError, match="ppt"):
+        start_courseware_job("1.1", "notes.pdf", b"not-a-deck")
 
 
 def test_pdf_filename_replaces_suffix():
