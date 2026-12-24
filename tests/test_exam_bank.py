@@ -6,6 +6,7 @@ from word_math_md.exam_bank import (
     get_deepseek_animation,
     get_variant_comparison,
     list_deepseek_animation_lessons,
+    list_papers,
     list_variant_papers,
     save_deepseek_animation,
     save_variant_question,
@@ -389,6 +390,47 @@ class _FakeClient:
         return _FakeQuery(self, name)
 
 
+def test_list_papers_counts_questions_in_one_pass(monkeypatch):
+    paper_a = "11111111-1111-1111-1111-111111111111"
+    paper_b = "22222222-2222-2222-2222-222222222222"
+    client = _FakeClient(
+        {
+            "papers": [
+                {
+                    "id": paper_a,
+                    "paper_code": "A",
+                    "title": "卷一",
+                    "updated_at": 2,
+                    "semester": "",
+                    "exam_type": "",
+                    "province": "",
+                    "gaokao_paper": "",
+                },
+                {
+                    "id": paper_b,
+                    "paper_code": "B",
+                    "title": "卷二",
+                    "updated_at": 1,
+                    "semester": "",
+                    "exam_type": "",
+                    "province": "",
+                    "gaokao_paper": "",
+                },
+            ],
+            "questions": [
+                {"id": "q1", "paper_id": paper_a},
+                {"id": "q2", "paper_id": paper_a},
+                {"id": "q3", "paper_id": paper_b},
+            ],
+        }
+    )
+    monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)
+    rows = list_papers()
+    by_id = {row["id"]: row["question_count"] for row in rows}
+    assert by_id[paper_a] == 2
+    assert by_id[paper_b] == 1
+
+
 def test_delete_paper_removes_questions_and_paper(monkeypatch):
     paper_id = "11111111-1111-1111-1111-111111111111"
     q1 = "22222222-2222-2222-2222-222222222222"
@@ -670,6 +712,105 @@ def test_find_papers_by_source_filename_matches_case_insensitively(monkeypatch):
     assert [row["paper_code"] for row in matches] == ["SZ-01"]
     assert find_papers_by_source_filename("missing.md") == []
     assert find_papers_by_source_filename("") == []
+
+
+def test_find_papers_by_paper_filename_matches_docx_to_saved_markdown(monkeypatch):
+    from word_math_md.exam_bank import find_papers_by_paper_filename
+
+    client = _FakeClient(
+        {
+            "papers": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "paper_code": "SZ-01",
+                    "title": "阶段考",
+                    "source_filename": "阶段考（解析版）.md",
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr("word_math_md.exam_bank._client", lambda: client)
+    matches = find_papers_by_paper_filename(r"folder\阶段考（解析版）.docx")
+    assert [row["paper_code"] for row in matches] == ["SZ-01"]
+    assert find_papers_by_paper_filename("阶段考.docx") == matches
+    assert find_papers_by_paper_filename("其他试卷（解析版）.docx") == []
+
+
+def test_normalize_paper_file_stem_ignores_edition_and_conversion_suffixes():
+    from word_math_md.exam_bank import normalize_paper_file_stem
+
+    expected = "精品解析：深圳中学期中数学试题"
+    assert normalize_paper_file_stem("精品解析：深圳中学期中数学试题（解析版）.docx") == expected.casefold()
+    assert normalize_paper_file_stem("精品解析：深圳中学期中数学试题.md") == expected.casefold()
+    assert (
+        normalize_paper_file_stem("精品解析：深圳中学期中数学试题（解析版）.ole-latex.preprocessed.md")
+        == expected.casefold()
+    )
+
+
+def test_batch_import_skips_duplicate_filename(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from word_math_md import server
+
+    monkeypatch.setattr(server, "exam_bank_configured", lambda: True)
+    monkeypatch.setattr(
+        server,
+        "find_papers_by_paper_filename",
+        lambda name: [
+            {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "paper_code": "SZ-01",
+                "title": "阶段考",
+                "source_filename": "阶段考（解析版）.md",
+            }
+        ]
+        if "阶段考" in str(name)
+        else [],
+    )
+    imported = {"count": 0}
+
+    def fake_pipeline(*_args, **_kwargs):
+        imported["count"] += 1
+        return {
+            "paper_id": "11111111-1111-1111-1111-111111111111",
+            "paper_code": "SZ-01",
+            "title": "阶段考",
+            "question_count": 1,
+            "replaced": False,
+        }
+
+    monkeypatch.setattr(server, "import_docx_pipeline", fake_pipeline)
+    client = TestClient(server.app)
+    skipped = client.post(
+        "/api/exam-bank/import-docx",
+        files={
+            "file": (
+                "阶段考（解析版）.docx",
+                b"docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert skipped.status_code == 200
+    body = skipped.json()
+    assert body["duplicate"] is True
+    assert body["skipped"] is True
+    assert imported["count"] == 0
+
+    fresh = client.post(
+        "/api/exam-bank/import-docx",
+        files={
+            "file": (
+                "新试卷（解析版）.docx",
+                b"docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert fresh.status_code == 200
+    assert fresh.json()["ok"] is True
+    assert imported["count"] == 1
 
 
 def test_paper_list_filters_match_title_when_metadata_empty():

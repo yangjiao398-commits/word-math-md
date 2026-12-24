@@ -50,4 +50,31 @@ const breaks = renderStemHtml("第一步。\\n\\n所以选 B。$\\neq 0$");
 assert(breaks.includes("<br/>"), `escaped line breaks not rendered: ${breaks}`);
 assert(breaks.includes("katex"), "formula after line break should still render");
 
+const nestedCases = renderStemHtml(
+  "则$\\left \\{ \\begin{array}{l}  \\begin{array}{l} g\\left ( { 0 } \\right )\\ge 0 \\\\  \\begin{array}{l} g\\left ( { \\frac { 15 } { 4 } } \\right )\\ge 0 \\\\ { \\rm{ \\Delta  } }&gt;0 \\end{array}  \\end{array}  \\end{array} \\right.$",
+);
+assert(!nestedCases.includes("katex-error"), `nested cases still broken: ${nestedCases.slice(0, 240)}`);
+assert(!nestedCases.includes("\\begin{cases}"), `raw cases leaked in stem: ${nestedCases.slice(0, 240)}`);
+
+const gluedInterval = renderStemHtml(
+  "故$f\\left ( { x } \\right )$$\\left ( { -\\infty ,0 } \\right )$单调递减，且$f\\left ( { 2 } \\right )=0$，\n\n当$x\\ge 0$时，$x+2\\ge 2$，故$f\\left ( { x+2 } \\right )\\ge f\\left ( { 2 } \\right )=0$，",
+);
+const gluedText = gluedInterval.replace(/<[^>]+>/g, "");
+assert(!gluedInterval.includes("katex-error"), `glued interval still broken: ${gluedInterval.slice(0, 240)}`);
+assert(!gluedText.includes("$"), `glued interval left raw dollars: ${gluedText}`);
+assert(!gluedText.includes("\\left"), `glued interval left raw left: ${gluedText}`);
+
+const vectorArrow = renderStemHtml(
+  "则$\\overset\\rightarrow { OA }\\cdot\\overset\\rightarrow { OB }=3x-\\sqrt{ 3 }y=0$",
+);
+const vectorText = vectorArrow.replace(/<[^>]+>/g, "");
+assert(!vectorArrow.includes("katex-error"), `vector arrow still broken: ${vectorArrow.slice(0, 240)}`);
+assert(!vectorText.includes("overset"), `raw overset leaked in stem: ${vectorText}`);
+assert(!vectorText.includes("arrow"), `raw arrow leaked in stem: ${vectorText}`);
+
+const splitSup = renderStemHtml("D. $2022 ^ {a-} ^ {c} +a&gt;2022 ^ {b-} ^ {c} +b$");
+const splitSupText = splitSup.replace(/<[^>]+>/g, "");
+assert(!splitSup.includes("katex-error"), `split superscript still broken: ${splitSup.slice(0, 240)}`);
+assert(!splitSupText.includes("^"), `raw caret leaked in stem: ${splitSupText}`);
+
 console.log("ok");

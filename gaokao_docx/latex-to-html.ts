@@ -74,12 +74,12 @@ export function fixBrokenLatex(tex: string): string {
     },
   );
 
-  // \right 后缺少定界符
-  s = s.replace(/\\right(?!\s*[\\()\[\]|.])/g, "\\right\\}");
+  // \right 后缺少定界符。\rightarrow、\rightharpoonup 是完整命令，不能拆成 \right\}arrow。
+  s = s.replace(/\\right(?![a-zA-Z])(?!\s*[\\()\[\]|.])/g, "\\right\\}");
   s = s.replace(/\\right\s*$/g, "\\right\\}");
 
-  // \left 后直接跟非定界字符时补 \{
-  s = s.replace(/\\left(?!\s*[\\()\[\]|.])/g, "\\left\\{");
+  // \left 后直接跟非定界字符时补 \{。\leftarrow、\leftrightarrow 同样不能拆开。
+  s = s.replace(/\\left(?![a-zA-Z])(?!\s*[\\()\[\]|.])/g, "\\left\\{");
   // Word：\left \begin{array} —— \begin 以 \ 开头，上一行不会补定界符
   s = s.replace(/\\left(?=\s*\\begin\{(?:array|cases)\})/g, "\\left\\{");
 
@@ -150,9 +150,23 @@ export function renderTexToHtml(tex: string, displayMode: boolean): string {
   }
 }
 
+/** Word 把 2022^{a-c} 拆成 2022^{a-}^{c}，合并回一个上标，避免 KaTeX 双上标报错。 */
+export function repairSplitSuperscript(input: string): string {
+  let s = input;
+  for (let i = 0; i < 4; i++) {
+    const next = s.replace(
+      /\^\s*\{([^{}]*)-\s*\}\s*\^\s*\{([^{}]+)\}/g,
+      (_m, left: string, right: string) => `^{${left.trim()}-${right.trim()}}`,
+    );
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
 /** Word/MathType 列格式 {*{20}{c}} → {c}；拆开的 lo+g → log */
 export function normalizeWordMathArtifacts(input: string): string {
-  let s = input;
+  let s = repairSplitSuperscript(input);
   s = s.replace(/\{\*\{\d+\}\{([clmr])\}\}/gi, "{$1}");
   s = s.replace(/\{\*\{\d+\}\{([clmr])\}/gi, "{$1");
   // MTEF 空列格式；去掉套空的 array
@@ -201,6 +215,94 @@ export function normalizeWordMathArtifacts(input: string): string {
   return s;
 }
 
+const ARRAY_BEGIN_RE = /\\begin\{array\}\{([^{}]*)\}/g;
+
+function findArrayBegin(
+  src: string,
+  from: number,
+): { index: number; spec: string; bodyStart: number } | null {
+  ARRAY_BEGIN_RE.lastIndex = from;
+  const m = ARRAY_BEGIN_RE.exec(src);
+  if (!m) return null;
+  return { index: m.index, spec: m[1], bodyStart: m.index + m[0].length };
+}
+
+function findMatchingArrayEnd(src: string, bodyStart: number): number {
+  let depth = 1;
+  const re = /\\begin\{array\}|\\end\{array\}/g;
+  re.lastIndex = bodyStart;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src))) {
+    if (m[0].startsWith("\\begin")) depth += 1;
+    else {
+      depth -= 1;
+      if (depth === 0) return m.index;
+    }
+  }
+  return -1;
+}
+
+function isSingleColumnSpec(spec: string): boolean {
+  return /^[lcr]$/.test(spec.replace(/[|:\s]/g, ""));
+}
+
+function hasColumnSeparator(body: string): boolean {
+  return /(^|[^\\])&/.test(body);
+}
+
+/** 单列 array 里再套 array，是 Word 方程组的常见写法，拆掉内层后各行仍按 \\ 排列。 */
+function unwrapInnerSingleColumnArrays(body: string): string {
+  let out = "";
+  let i = 0;
+  while (i < body.length) {
+    const begin = findArrayBegin(body, i);
+    if (!begin) {
+      out += body.slice(i);
+      break;
+    }
+    out += body.slice(i, begin.index);
+    const close = findMatchingArrayEnd(body, begin.bodyStart);
+    if (close < 0) {
+      out += body.slice(begin.index);
+      break;
+    }
+    const inner = unwrapInnerSingleColumnArrays(body.slice(begin.bodyStart, close));
+    if (isSingleColumnSpec(begin.spec) && !hasColumnSeparator(inner)) {
+      out += inner;
+    } else {
+      out += `\\begin{array}{${begin.spec}}${inner}\\end{array}`;
+    }
+    i = close + "\\end{array}".length;
+  }
+  return out;
+}
+
+/** 只拆外层 array 内部的嵌套单列 array，保留最外层，便于随后折成 cases。 */
+function flattenNestedSingleColumnArrays(input: string): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const begin = findArrayBegin(input, i);
+    if (!begin) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, begin.index);
+    const close = findMatchingArrayEnd(input, begin.bodyStart);
+    if (close < 0) {
+      out += input.slice(begin.index);
+      break;
+    }
+    const rawInner = input.slice(begin.bodyStart, close);
+    const inner = isSingleColumnSpec(begin.spec)
+      ? unwrapInnerSingleColumnArrays(rawInner)
+      : flattenNestedSingleColumnArrays(rawInner);
+    out += `\\begin{array}{${begin.spec}}${inner}\\end{array}`;
+    i = close + "\\end{array}".length;
+  }
+  return out;
+}
+
 /** 修好 \begin{cases} 与 \end{array} 错配，条件挪到 cases 外面。 */
 function repairCasesArray(input: string): string {
   let s = input;
@@ -220,6 +322,14 @@ function repairCasesArray(input: string): string {
   s = s.replace(
     /\\begin\{cases\}\s*\\begin\{array\}\{[lcr]*\}([\s\S]*?)\\end\{cases\}/g,
     "\\begin{cases}$1\\end{cases}",
+  );
+  // 折叠后第一行在 cases 里、后面几行仍留在未闭合的 array 中。
+  s = s.replace(
+    /\\begin\{cases\}((?:(?!\\begin\{array\}|\\end\{cases\})[\s\S])*)\\begin\{array\}\{[lcr]*\}([\s\S]*?)\\end\{cases\}/g,
+    (full, head: string, rest: string) => {
+      if (/\\end\{array\}/.test(rest)) return full;
+      return `\\begin{cases}${head}${rest}\\end{cases}`;
+    },
   );
   // \end{cases} ... \end{array}：折 cases 后多出来的 array 收尾
   s = s.replace(
@@ -325,7 +435,7 @@ function repairSetBuilderNotation(input: string): string {
 
 /** \left\{ \begin{array}{l} ... \end{array} \right. → \begin{cases}...\end{cases} */
 function foldPiecewiseArrayToCases(input: string): string {
-  let s = input;
+  let s = flattenNestedSingleColumnArrays(input);
   for (let i = 0; i < 4; i++) {
     s = s.replace(
       /\\begin\{array\}\{[lcr]+\}(\s*)\\begin\{array\}\{[lcr]+\}([\s\S]*?)\\end\{array\}(\s*)\\end\{array\}/g,
@@ -459,10 +569,12 @@ export function repairInFollowedByDisplayDollars(input: string): string {
     (_m, pre: string, inn: string, rest: string) =>
       `${pre}$${inn} ${rest.replace(/\$$/, "").trim()}$`,
   );
-  // 仍残留的未闭合 $$\left / $$\frac
+  // 仍残留的未闭合 $$\left / $$\frac。
+  // 不能把 $f(x)$$\left(...\right)$ 这种相邻行内公式当成 display 开头，
+  // 否则会吞掉本行后半段，下一行的 $ 配对也会错位。
   s = s.replace(
-    /\$\$(\s*\\(?:left|frac|dfrac|begin)[\s\S]*)$/gm,
-    (_m, body: string) => `$${body.trim()}$`,
+    /(^|[^$])\$\$(\s*\\(?:left|frac|dfrac|begin)[^$\n]*)$/gm,
+    (_m, pre: string, body: string) => `${pre}$${body.trim()}$`,
   );
   return s;
 }

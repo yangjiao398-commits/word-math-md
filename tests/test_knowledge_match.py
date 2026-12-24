@@ -40,11 +40,26 @@ def test_match_solution_text_to_catalog_codes():
     )
 
 
-def test_empty_solution_falls_back_to_analysis():
+def test_explanation_text_combines_analysis_and_solution():
     assert explanation_text({"solution_md": "", "analysis_md": "利用子集定义判断。"}) == "利用子集定义判断。"
+    assert explanation_text({"solution_md": "由幂函数定义可知。", "analysis_md": ""}) == "由幂函数定义可知。"
+    assert (
+        explanation_text(
+            {"analysis_md": "本题考查子集。", "solution_md": "利用子集定义判断。"}
+        )
+        == "本题考查子集。\n利用子集定义判断。"
+    )
     assert question_already_linked({"id": "q1", "knowledge_codes": ["1.1"]}) is True
     assert question_already_linked({"id": "q2", "knowledge_codes": []}, {"q2"}) is True
     assert question_already_linked({"id": "q3", "knowledge_codes": []}) is False
+
+
+def test_match_uses_analysis_keywords_when_solution_is_empty():
+    assert "1.3" in match_knowledge_codes(
+        explanation_text({"analysis_md": "本题考查交集、并集与补集。", "solution_md": ""}),
+        CATALOG,
+        semester="高一上学期",
+    )
 
 
 def test_auto_link_skips_questions_that_already_have_knowledge_points(monkeypatch):

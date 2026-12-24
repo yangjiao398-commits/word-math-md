@@ -5,6 +5,7 @@
 import {
   normalizeTex,
   recoverDanglingDollarLatex,
+  repairSplitSuperscript,
   replaceLatexWithKatexHtml,
   splitAdjacentInlineDollars,
 } from "../gaokao_docx/latex-to-html.ts";
@@ -198,5 +199,66 @@ assert(
   `next type header leaked into Q2: ${q2} ${q2detail}`,
 );
 assert(!(typed.headerText || "").includes("单项选择题"), "type header leaked into masthead");
+
+const nestedCases =
+  "则$\\left \\{ \\begin{array}{l}  \\begin{array}{l} g\\left ( { 0 } \\right )\\ge 0 \\\\  \\begin{array}{l} g\\left ( { \\frac { 15 } { 4 } } \\right )\\ge 0 \\\\ { \\rm{ \\Delta  } }&gt;0 \\end{array}  \\end{array}  \\end{array} \\right.$";
+const nestedNorm = normalizeTex(
+  "\\left \\{ \\begin{array}{l}  \\begin{array}{l} g\\left ( { 0 } \\right )\\ge 0 \\\\  \\begin{array}{l} g\\left ( { \\frac { 15 } { 4 } } \\right )\\ge 0 \\\\ { \\rm{ \\Delta  } }&gt;0 \\end{array}  \\end{array}  \\end{array} \\right.",
+);
+assert(/\\begin\{cases\}/.test(nestedNorm), `nested cases not folded: ${nestedNorm}`);
+assert(!/\\begin\{array\}/.test(nestedNorm), `nested array left inside cases: ${nestedNorm}`);
+assert(/\\frac\{15\}\{4\}/.test(nestedNorm) || /\\frac \{ 15 \} \{ 4 \}/.test(nestedNorm), `fraction lost: ${nestedNorm}`);
+const nestedHtml = markdownFragmentToHtml(nestedCases);
+assert(nestedHtml.includes("katex"), `nested cases did not render: ${nestedHtml.slice(0, 240)}`);
+assert(!nestedHtml.includes("katex-error"), `nested cases still KaTeX error: ${nestedHtml.slice(0, 300)}`);
+assert(!nestedHtml.includes("\\begin{cases}"), `raw cases leaked: ${nestedHtml.slice(0, 300)}`);
+assert(!nestedHtml.includes("\\begin{array}"), `raw array leaked: ${nestedHtml.slice(0, 300)}`);
+
+const twoLevel =
+  "解得$\\left \\{ \\begin{array}{l}  \\begin{array}{l} a=-1 \\\\ c=0 \\end{array}  \\end{array} \\right.$";
+const twoHtml = markdownFragmentToHtml(twoLevel);
+assert(!twoHtml.includes("katex-error"), `two-level cases broke: ${twoHtml.slice(0, 240)}`);
+
+const gluedInterval = [
+  "故$f\\left ( { x } \\right )$$\\left ( { -\\infty ,0 } \\right )$单调递减，且$f\\left ( { 2 } \\right )=0$，",
+  "",
+  "当$x\\ge 0$时，$x+2\\ge 2$，故$f\\left ( { x+2 } \\right )\\ge f\\left ( { 2 } \\right )=0$，",
+].join("\n");
+const gluedHtml = markdownFragmentToHtml(gluedInterval);
+const gluedText = gluedHtml.replace(/<[^>]+>/g, "");
+assert(!gluedHtml.includes("katex-error"), `glued interval still KaTeX error: ${gluedHtml.slice(0, 300)}`);
+assert(!gluedText.includes("$"), `glued interval left raw dollars: ${gluedText}`);
+assert(!gluedText.includes("\\left"), `glued interval left raw left: ${gluedText}`);
+assert(gluedText.includes("x+2") || gluedHtml.includes("katex"), `following inequality missing: ${gluedText}`);
+
+const vectorArrow =
+  "则$\\overset\\rightarrow { OA }\\cdot\\overset\\rightarrow { OB }=3x-\\sqrt{ 3 }y=0$";
+const vectorNorm = normalizeTex(
+  "\\overset\\rightarrow { OA }\\cdot\\overset\\rightarrow { OB }=3x-\\sqrt{ 3 }y=0",
+);
+assert(vectorNorm.includes("\\rightarrow"), `rightarrow was split: ${vectorNorm}`);
+assert(!vectorNorm.includes("\\right\\}arrow"), `rightarrow became right brace: ${vectorNorm}`);
+const vectorHtml = markdownFragmentToHtml(vectorArrow);
+const vectorText = vectorHtml.replace(/<[^>]+>/g, "");
+assert(!vectorHtml.includes("katex-error"), `vector arrow KaTeX error: ${vectorHtml.slice(0, 300)}`);
+assert(!vectorText.includes("overset"), `raw overset leaked: ${vectorText}`);
+assert(!vectorText.includes("arrow"), `raw arrow leaked: ${vectorText}`);
+assert(normalizeTex("\\leftarrow x").includes("\\leftarrow"), "leftarrow was split");
+
+const splitSup = "D. $2022 ^ {a-} ^ {c} +a&gt;2022 ^ {b-} ^ {c} +b$";
+assert(
+  repairSplitSuperscript("2022 ^ {a-} ^ {c}") === "2022 ^{a-c}" &&
+    repairSplitSuperscript("2022 ^ { x- }  ^ { c }") === "2022 ^{x-c}",
+  `split superscript not merged: ${repairSplitSuperscript("2022 ^ {a-} ^ {c}")}`,
+);
+assert(
+  repairSplitSuperscript("x ^ { 2 } ^ { 3 }") === "x ^ { 2 } ^ { 3 }",
+  "genuine double superscript should stay",
+);
+const splitHtml = markdownFragmentToHtml(splitSup);
+const splitText = splitHtml.replace(/<[^>]+>/g, "");
+assert(!splitHtml.includes("katex-error"), `split superscript KaTeX error: ${splitHtml.slice(0, 300)}`);
+assert(!splitText.includes("^"), `raw caret leaked: ${splitText}`);
+assert(!splitText.includes("{a-}"), `split exponent leaked: ${splitText}`);
 
 console.log("ok");

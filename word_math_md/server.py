@@ -37,6 +37,7 @@ from word_math_md.exam_bank import (
     PAPER_PROVINCES,
     PAPER_SEMESTERS,
     exam_bank_configured,
+    find_papers_by_paper_filename,
     find_papers_by_source_filename,
     get_answer_sheet,
     get_deepseek_animation,
@@ -239,7 +240,7 @@ def _require_member(user: dict) -> dict:
     return user
 
 
-_PREVIEW_PARSE_VERSION = "1"
+_PREVIEW_PARSE_VERSION = "5"
 
 
 def _preview_source_digest(source: str) -> str:
@@ -811,7 +812,7 @@ def index() -> str:
       margin-top: 12px; padding: 10px 12px; border-radius: 10px;
       background: #1a222c; border: 1px solid var(--line);
     }}
-    .rich-content {{ line-height: 1.75; color: var(--ink); font-size: 0.92rem; }}
+    .rich-content {{ line-height: 1.85; color: var(--ink); font-size: 1.06rem; }}
     .rich-content img {{
       max-width: 100%; max-height: 12rem; height: auto; display: inline-block;
       vertical-align: middle; border-radius: 6px; border: 1px solid var(--line);
@@ -844,8 +845,9 @@ def index() -> str:
       color: var(--ink);
     }}
     .paper-section-title p {{ margin: 0.15em 0; }}
-    .rich-content .katex {{ font-size: 1.05em; }}
-    .rich-content .katex-display {{ margin: 8px 0; overflow-x: auto; }}
+    .rich-content .katex {{ font-size: 1.22em; line-height: 1.35; }}
+    .rich-content .katex .mfrac {{ margin: 0.08em 0.1em; }}
+    .rich-content .katex-display {{ margin: 10px 0; overflow-x: auto; }}
     .rich-content table {{ border-collapse: collapse; width: 100%; font-size: 0.86rem; }}
     .rich-content .md-table-wrap {{ overflow-x: auto; margin: 8px 0; }}
     .rich-content th, .rich-content td {{
@@ -1029,7 +1031,7 @@ def index() -> str:
     <input type="file" id="importMdFile" accept=".md,.markdown,.mdown,text/markdown,text/plain" hidden />
     <input type="file" id="batchFolder" webkitdirectory directory multiple hidden />
     <p id="bankStatus" class="lead no-print"></p>
-    <div id="result">选择 .docx 后可转换或分析。点「上传markdown并显示题目」可预览；「导入 Markdown 到题库」会按题号写入 Supabase。「批量导入试卷」会选择文件夹，自动处理其中带「解析版」的 Word。</div>
+    <div id="result">选择 .docx 后可转换或分析。点「上传markdown并显示题目」可预览；「导入 Markdown 到题库」会按题号写入 Supabase。「批量导入试卷」会选择文件夹，自动处理其中带「解析版」的 Word，并按题目分析和详解关联知识点。入库后仍可在「查看已入库试卷」中手工修改知识点。</div>
     <div id="analysis" class="no-print" hidden></div>
     <div id="questions" hidden></div>
     <div id="vsDialog" hidden>
@@ -1174,6 +1176,13 @@ def index() -> str:
       const n = Number(v);
       if (!Number.isFinite(n)) return '';
       return Number.isInteger(n) ? String(n) : String(n);
+    }}
+    function mathCheckLine(check) {{
+      if (!check) return '';
+      if (check.error) return '\\n公式核对未完成：' + check.error;
+      const failed = check.failed_questions || [];
+      if (check.ok) return '\\n公式核对：' + (check.checked || 0) + ' 题均已正常渲染。';
+      return '\\n公式核对：第 ' + failed.join('、') + ' 题仍有公式未能正常渲染。';
     }}
     const PAPER_SEMESTERS = {json.dumps(list(PAPER_SEMESTERS), ensure_ascii=False)};
     const PAPER_EXAM_TYPES = {json.dumps(list(PAPER_EXAM_TYPES), ensure_ascii=False)};
@@ -1574,7 +1583,7 @@ def index() -> str:
             '<span class="chip kp-missing" data-kp-count="missing">未标注 0 题</span>' +
             '<button type="button" class="secondary" data-kp-filter>只看未标注</button>' +
             '<button type="button" class="secondary" data-kp-autolink data-paper-id="' +
-            esc(paper.id || '') + '">本卷按详解关联未标注题</button>' +
+            esc(paper.id || '') + '">本卷按分析和详解关联未标注题</button>' +
             '</div>';
         }}
       }}
@@ -1775,7 +1784,8 @@ def index() -> str:
         result.textContent =
           (data.replaced ? '已覆盖同编号试卷。\\n' : '已新建试卷。\\n') +
           '编号: ' + esc(data.paper_code) + '\\n名称: ' + esc(data.title) +
-          '\\n题目: ' + data.question_count + ' · 图片: ' + data.asset_count;
+          '\\n题目: ' + data.question_count + ' · 图片: ' + data.asset_count +
+          mathCheckLine(data.math_check);
         let html = qs.map(q => {{
           return '<article class="q-card"><div class="q-meta">' +
             '<span class="chip">第 ' + esc(q.question_no) + ' 题</span>' +
@@ -1832,16 +1842,17 @@ def index() -> str:
       setBatchBusy(true);
       const province = document.getElementById('paperProvince').value.trim();
       const gaokao = document.getElementById('paperGaokao').value.trim();
-      const lines = ['准备导入 ' + files.length + ' 份解析版试卷（OLE转LaTeX → 格式预处理 → 转Markdown → 入库）。'];
+      const lines = ['准备导入 ' + files.length + ' 份解析版试卷（OLE转LaTeX → 格式预处理 → 转Markdown → 入库 → 按分析和详解关联知识点 → 核对公式渲染）。文件名重复的试卷会跳过。'];
       result.innerHTML = '<pre>' + esc(lines.join('\\n')) + '</pre>';
       let ok = 0;
       let fail = 0;
+      const skipped = [];
       for (let i = 0; i < files.length; i++) {{
         const file = files[i];
         const label = (file.webkitRelativePath || file.name).replace(/\\\\/g, '/');
         lines.push('');
         lines.push('(' + (i + 1) + '/' + files.length + ') ' + label);
-        lines.push('  OLE公式转Latex → 格式预处理 → word转换md → 导入题库…');
+        lines.push('  正在检查文件名是否重复，导入后按分析和详解关联知识点…');
         result.innerHTML = '<pre>' + esc(lines.join('\\n')) + '</pre>';
         const fd = new FormData();
         fd.append('file', file, file.name);
@@ -1851,13 +1862,22 @@ def index() -> str:
           const res = await fetch('/api/exam-bank/import-docx', {{ method: 'POST', body: fd }});
           const data = await readJson(res);
           if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
-          ok += 1;
-          lines[lines.length - 1] =
-            '  完成：' + (data.replaced ? '覆盖' : '新建') +
-            ' ' + (data.paper_code || '') +
-            ' · ' + (data.question_count || 0) + ' 题' +
-            ' · OLE公式 ' + (data.ole_formulas || 0) +
-            ' · 公式转换 ' + (data.math_converted || 0);
+          if (data.duplicate || data.skipped) {{
+            skipped.push(label);
+            lines[lines.length - 1] = '  跳过：文件名与已入库试卷重复，未导入。';
+          }} else {{
+            ok += 1;
+            const linked = data.auto_link || {{}};
+            lines[lines.length - 1] =
+              '  完成：' + (data.replaced ? '覆盖' : '新建') +
+              ' ' + (data.paper_code || '') +
+              ' · ' + (data.question_count || 0) + ' 题' +
+              ' · OLE公式 ' + (data.ole_formulas || 0) +
+              ' · 公式转换 ' + (data.math_converted || 0) +
+              ' · 自动关联知识点 ' + (linked.linked || 0) + ' 题' +
+              (linked.error ? '（关联未完成：' + linked.error + '）' : '') +
+              mathCheckLine(data.math_check);
+          }}
         }} catch (err) {{
           fail += 1;
           lines[lines.length - 1] = '  失败：' + err.message;
@@ -1865,7 +1885,13 @@ def index() -> str:
         result.innerHTML = '<pre>' + esc(lines.join('\\n')) + '</pre>';
       }}
       lines.push('');
-      lines.push('全部结束：成功 ' + ok + '，失败 ' + fail + '。');
+      lines.push('全部结束：成功 ' + ok + '，失败 ' + fail + '，因重复跳过 ' + skipped.length + '。');
+      if (skipped.length) {{
+        lines.push('以下试卷因文件名重复，没有导入数据库：');
+        skipped.forEach(function(name) {{
+          lines.push('  - ' + name);
+        }});
+      }}
       result.innerHTML = '<pre>' + esc(lines.join('\\n')) + '</pre>';
       setBatchBusy(false);
     }}
@@ -1888,6 +1914,7 @@ def index() -> str:
     async function listBankPapers(statusText) {{
       document.body.classList.remove('viewing-paper', 'has-paper-masthead', 'kp-only-missing');
       result.classList.remove('paper-view');
+      lastPreviewData = null;
       btnListPapers.disabled = true;
       const seq = ++paperListSeq;
       const keywordEl = document.getElementById('paperListKeyword');
@@ -1898,6 +1925,9 @@ def index() -> str:
       const examType = paperListFilterValue('paperListExamType');
       const province = paperListFilterValue('paperListProvince');
       const gaokao = paperListFilterValue('paperListGaokao');
+      questions.hidden = false;
+      questions.innerHTML = '<p class="summary">正在读取已入库试卷…</p>';
+      result.textContent = statusText || '正在返回试卷列表…';
       const qs = [];
       if (keyword) qs.push('q=' + encodeURIComponent(keyword));
       if (semester) qs.push('semester=' + encodeURIComponent(semester));
@@ -1922,7 +1952,7 @@ def index() -> str:
           '<select id="paperListExamType"></select>' +
           '<select id="paperListProvince"></select>' +
           '<select id="paperListGaokao"></select>' +
-          '<button type="button" class="secondary" id="btnAutoLinkKp">根据详解自动关联知识点</button>' +
+          '<button type="button" class="secondary" id="btnAutoLinkKp">根据分析和详解自动关联知识点</button>' +
           '</div>';
         questions.innerHTML = filterBar + (rows.map(p =>
           '<article class="q-card paper-card">' +
@@ -1975,13 +2005,13 @@ def index() -> str:
       if (!btn || !questions.contains(btn)) return;
       ev.preventDefault();
       btn.disabled = true;
-      result.textContent = '正在根据详解为未标注题目关联知识点…';
+      result.textContent = '正在根据分析和详解为未标注题目关联知识点…';
       try {{
         const res = await fetch('/api/exam-bank/papers/auto-link-knowledge', {{ method: 'POST' }});
         const data = await readJson(res);
         if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
         await listBankPapers(
-          '已根据详解关联 ' + (data.linked || 0) + ' 道题，跳过已关联 ' +
+          '已根据分析和详解关联 ' + (data.linked || 0) + ' 道题，跳过已关联 ' +
           (data.skipped || 0) + ' 道，仍未匹配 ' + (data.unmatched || 0) +
           ' 道。打开试卷后仍可手动修改知识点。'
         );
@@ -2147,6 +2177,7 @@ def index() -> str:
       }}
     }}
     async function openBankPaper(paperId) {{
+      paperListSeq += 1;
       btnListPapers.disabled = true;
       analysis.innerHTML = '';
       analysis.hidden = true;
@@ -2575,7 +2606,7 @@ def index() -> str:
       if (backBtn && questions.contains(backBtn)) {{
         ev.preventDefault();
         ev.stopPropagation();
-        btnListPapers.click();
+        listBankPapers();
         return;
       }}
       const deleteBtn = ev.target.closest('[data-delete-paper]');
@@ -2624,7 +2655,7 @@ def index() -> str:
         ev.stopPropagation();
         const paperId = autoLinkBtn.getAttribute('data-paper-id') || '';
         autoLinkBtn.disabled = true;
-        result.textContent = '正在根据详解为本卷未标注题目关联知识点…';
+        result.textContent = '正在根据分析和详解为本卷未标注题目关联知识点…';
         fetch('/api/exam-bank/papers/auto-link-knowledge?paper_id=' + encodeURIComponent(paperId), {{
           method: 'POST'
         }}).then(async res => {{
@@ -3578,6 +3609,21 @@ async def api_import_docx(
     name = Path(file.filename or "").name
     if not is_parsed_edition_docx(name):
         raise HTTPException(400, "请选择带「解析版」关键字的原始 .docx（不要选 ole-latex / preprocessed 中间文件）。")
+    try:
+        duplicates = find_papers_by_paper_filename(name)
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    if duplicates:
+        return JSONResponse(
+            {
+                "ok": True,
+                "skipped": True,
+                "duplicate": True,
+                "file_name": name,
+                "detail": "试卷文件名重复，未导入。",
+                "papers": duplicates,
+            }
+        )
     job = f"batch_{os.getpid()}_{re.sub(r'[^A-Za-z0-9_\\-]+', '_', Path(name).stem)[:40]}"
     dest = WORK / "batch" / job
     if dest.exists():

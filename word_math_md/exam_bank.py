@@ -1179,6 +1179,62 @@ def find_papers_by_source_filename(filename: str | None) -> list[dict[str, Any]]
     return matches
 
 
+_PAPER_FILE_SUFFIXES = {".docx", ".md", ".markdown", ".mdown"}
+_PAPER_STEM_NOISE = re.compile(
+    r"(?:\.ole-latex(?:\s*\(\d+\))?|\.preprocessed|[（(]解析版[）)])+$",
+    re.I,
+)
+
+
+def normalize_paper_file_stem(filename: str | None) -> str:
+    """Compare paper file names after dropping edition and conversion suffixes."""
+    name = normalize_source_filename(filename)
+    if not name:
+        return ""
+    path = Path(name)
+    stem = path.stem if path.suffix.casefold() in _PAPER_FILE_SUFFIXES else name
+    previous = None
+    while stem and stem != previous:
+        previous = stem
+        stem = _PAPER_STEM_NOISE.sub("", stem).strip(" .-_·")
+    return stem.casefold()
+
+
+def find_papers_by_paper_filename(filename: str | None) -> list[dict[str, Any]]:
+    wanted = normalize_paper_file_stem(filename)
+    if not wanted:
+        return []
+    client = _client()
+    res = (
+        client.table("papers")
+        .select("id,paper_code,title,source_filename,updated_at")
+        .limit(2000)
+        .execute()
+    )
+    matches: list[dict[str, Any]] = []
+    for row in res.data or []:
+        stored = normalize_paper_file_stem(row.get("source_filename"))
+        if stored and stored == wanted:
+            matches.append(row)
+    return matches
+
+
+_SPLIT_SUPERSCRIPT = re.compile(r"\^\s*\{([^{}]*)-\s*\}\s*\^\s*\{([^{}]+)\}")
+
+
+def repair_split_superscripts(text: str) -> str:
+    """Merge Word splits such as 2022^{a-}^{c} back into 2022^{a-c}."""
+    previous = None
+    current = text or ""
+    while previous != current:
+        previous = current
+        current = _SPLIT_SUPERSCRIPT.sub(
+            lambda m: "^{" + m.group(1).strip() + "-" + m.group(2).strip() + "}",
+            current,
+        )
+    return current
+
+
 def import_markdown_file(
     path: Path,
     *,
@@ -1187,7 +1243,10 @@ def import_markdown_file(
     province: str | None = None,
     gaokao_paper: str | None = None,
 ) -> dict[str, Any]:
-    raw = path.read_text(encoding="utf-8-sig")
+    original = path.read_text(encoding="utf-8-sig")
+    raw = repair_split_superscripts(original)
+    if raw != original:
+        path.write_text(raw, encoding="utf-8")
     paper = parse_markdown_paper(
         raw,
         filename=path.name,
@@ -1195,12 +1254,24 @@ def import_markdown_file(
         title=title,
     )
     asset_dir = path.parent
-    return import_parsed_paper(
+    data = import_parsed_paper(
         paper,
         asset_dir=asset_dir,
         province=province,
         gaokao_paper=gaokao_paper,
     )
+    try:
+        from word_math_md.gaokao_docx_convert import check_rendered_paper_math
+
+        data["math_check"] = check_rendered_paper_math(path)
+    except Exception as exc:
+        data["math_check"] = {
+            "ok": False,
+            "error": str(exc),
+            "checked": 0,
+            "failed_questions": [],
+        }
+    return data
 
 
 def list_papers(
@@ -1231,14 +1302,14 @@ def list_papers(
         for row in list(res.data or [])
         if paper_matches_list_filters(row, q=q, semester=semester, exam_type=exam_type)
     ]
+    counts: dict[str, int] = {}
+    if rows:
+        for item in _select_all("questions", "paper_id"):
+            paper_id = str(item.get("paper_id") or "")
+            if paper_id:
+                counts[paper_id] = counts.get(paper_id, 0) + 1
     for row in rows:
-        count = (
-            client.table("questions")
-            .select("id", count="exact")
-            .eq("paper_id", row["id"])
-            .execute()
-        )
-        row["question_count"] = count.count if count.count is not None else len(count.data or [])
+        row["question_count"] = counts.get(str(row.get("id") or ""), 0)
     return rows
 
 
@@ -2211,7 +2282,7 @@ def _select_all(table: str, columns: str) -> list[dict[str, Any]]:
 
 
 def auto_link_untagged_knowledge(paper_id: str | None = None) -> dict[str, Any]:
-    """Link untagged questions from their solution text. Existing links stay unchanged."""
+    """Link untagged questions from analysis and solution text. Existing links stay unchanged."""
     from word_math_md.knowledge_match import (
         explanation_text,
         match_knowledge_codes,

@@ -717,13 +717,31 @@ export function parseMarkdownPaper(
     }
 
     const stemHtml = toHtml(sections.stem);
+    const answerHtml = toHtml(sections.answer);
+    const analysisHtml = toHtml(sections.analysis);
+    const detailHtml = toHtml(sections.detail);
+    const rendered = [stemHtml, answerHtml, analysisHtml, detailHtml].join("\n");
+    const visible = rendered.replace(/<[^>]+>/g, "");
+    if (
+      /katex-error|tex-fallback/.test(rendered) ||
+      /\\begin\{(?:cases|array)\}/.test(rendered) ||
+      visible.includes("$") ||
+      visible.includes("\\left") ||
+      visible.includes("\\right\\}arrow") ||
+      visible.includes("\\left\\{arrow")
+    ) {
+      notices.push({
+        level: "warn",
+        text: `第 ${chunk.index} 题有公式未能正常渲染，导入后请核对。`,
+      });
+    }
     return {
       id: uid(`imp-q-${chunk.index}`),
       index: chunk.index,
       stemHtml,
-      answerHtml: toHtml(sections.answer),
-      analysisHtml: toHtml(sections.analysis),
-      detailHtml: toHtml(sections.detail),
+      answerHtml,
+      analysisHtml,
+      detailHtml,
       stemText: stripTags(stemHtml).slice(0, 200),
     };
   });

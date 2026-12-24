@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -64,3 +65,35 @@ def parse_markdown_like_gaokao(src: Path) -> dict:
     data.setdefault("warnings", [])
     data.setdefault("unresolvedImages", [])
     return data
+
+
+_BROKEN_MATH = (
+    "katex-error",
+    "tex-fallback",
+    "\\begin{cases}",
+    "\\begin{array}",
+    "\\right\\}arrow",
+    "\\left\\{arrow",
+)
+
+
+def check_rendered_paper_math(src: Path) -> dict:
+    """Render a paper and report questions whose formulas still fail."""
+    data = parse_markdown_like_gaokao(src)
+    failed: list[int] = []
+    for question in data.get("questions") or []:
+        blob = "\n".join(
+            str(question.get(key) or "")
+            for key in ("stemHtml", "answerHtml", "analysisHtml", "detailHtml")
+        )
+        visible = re.sub(r"<[^>]+>", "", blob)
+        if any(marker in blob for marker in _BROKEN_MATH) or "$" in visible or "\\left" in visible:
+            try:
+                failed.append(int(question.get("index")))
+            except (TypeError, ValueError):
+                continue
+    return {
+        "ok": not failed,
+        "checked": len(data.get("questions") or []),
+        "failed_questions": failed,
+    }

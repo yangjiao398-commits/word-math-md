@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from word_math_md.core.cleaner import preprocess_docx
-from word_math_md.exam_bank import import_markdown_file
+from word_math_md.exam_bank import auto_link_untagged_knowledge, import_markdown_file
 from word_math_md.gaokao_docx_convert import convert_docx_like_gaokao
 from word_math_md.ole_to_latex import convert_ole_docx
 
@@ -44,7 +44,7 @@ def import_docx_pipeline(
     title: str | None = None,
     paper_code: str | None = None,
 ) -> dict[str, Any]:
-    """OLE→preprocess→Markdown→exam bank, in that order."""
+    """OLE→preprocess→Markdown→exam bank→auto-link knowledge, in that order."""
     src = Path(src)
     if not src.is_file():
         raise FileNotFoundError(f"找不到 Word 文件：{src}")
@@ -81,6 +81,14 @@ def import_docx_pipeline(
     except Exception as exc:
         raise RuntimeError(f"导入题库失败: {exc}") from exc
 
+    auto_link: dict[str, Any] = {}
+    paper_id = str(imported.get("paper_id") or "")
+    if paper_id:
+        try:
+            auto_link = auto_link_untagged_knowledge(paper_id)
+        except Exception as exc:
+            auto_link = {"error": str(exc), "linked": 0, "skipped": 0, "unmatched": 0}
+
     return {
         **imported,
         "file_name": src.name,
@@ -89,5 +97,6 @@ def import_docx_pipeline(
         "math_converted": int((convert_meta or {}).get("mathConverted") or 0),
         "image_count": int((convert_meta or {}).get("imageCount") or 0),
         "convert_warnings": list((convert_meta or {}).get("warnings") or []),
-        "steps": ["ole-to-latex", "preprocess", "convert-md", "import-bank"],
+        "auto_link": auto_link,
+        "steps": ["ole-to-latex", "preprocess", "convert-md", "import-bank", "auto-link-knowledge"],
     }

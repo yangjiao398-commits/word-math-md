@@ -1,4 +1,4 @@
-"""Match a question solution to catalog knowledge-point codes."""
+"""Match a question analysis and solution to catalog knowledge-point codes."""
 
 from __future__ import annotations
 
@@ -337,10 +337,11 @@ def normalize_match_text(text: str) -> str:
 
 
 def explanation_text(question: dict[str, Any]) -> str:
-    solution = str(question.get("solution_md") or "").strip()
-    if solution:
-        return solution
-    return str(question.get("analysis_md") or "").strip()
+    parts = [
+        str(question.get("analysis_md") or "").strip(),
+        str(question.get("solution_md") or "").strip(),
+    ]
+    return "\n".join(part for part in parts if part)
 
 
 def _semester_majors(semester: str) -> set[str]:
@@ -368,7 +369,7 @@ def match_knowledge_codes(
     *,
     semester: str = "",
 ) -> list[str]:
-    """Return catalog codes that the solution text supports, strongest first."""
+    """Return catalog codes that the analysis and solution text support, strongest first."""
     blob = normalize_match_text(text)
     if not blob:
         return []

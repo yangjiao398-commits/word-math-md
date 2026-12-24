@@ -14149,9 +14149,9 @@
         return `\\left\\{${inner2}${ws}\\right`;
       }
     );
-    s = s.replace(/\\right(?!\s*[\\()\[\]|.])/g, "\\right\\}");
+    s = s.replace(/\\right(?![a-zA-Z])(?!\s*[\\()\[\]|.])/g, "\\right\\}");
     s = s.replace(/\\right\s*$/g, "\\right\\}");
-    s = s.replace(/\\left(?!\s*[\\()\[\]|.])/g, "\\left\\{");
+    s = s.replace(/\\left(?![a-zA-Z])(?!\s*[\\()\[\]|.])/g, "\\left\\{");
     s = s.replace(/\\left(?=\s*\\begin\{(?:array|cases)\})/g, "\\left\\{");
     s = s.replace(
       /\\(d?frac)\s*\{\s*([^{}]+?)\s*\}\s*\{\s*([^{}]+?)\s*\}/g,
@@ -14197,8 +14197,20 @@
       return `<code class="tex-fallback">${escapeHtml(normalized)}</code>`;
     }
   }
-  function normalizeWordMathArtifacts(input) {
+  function repairSplitSuperscript(input) {
     let s = input;
+    for (let i2 = 0; i2 < 4; i2++) {
+      const next = s.replace(
+        /\^\s*\{([^{}]*)-\s*\}\s*\^\s*\{([^{}]+)\}/g,
+        (_m, left, right) => `^{${left.trim()}-${right.trim()}}`
+      );
+      if (next === s) break;
+      s = next;
+    }
+    return s;
+  }
+  function normalizeWordMathArtifacts(input) {
+    let s = repairSplitSuperscript(input);
     s = s.replace(/\{\*\{\d+\}\{([clmr])\}\}/gi, "{$1}");
     s = s.replace(/\{\*\{\d+\}\{([clmr])\}/gi, "{$1");
     s = s.replace(/\\begin\{array\}\s*\{\s*\}/g, "\\begin{array}{l}");
@@ -14240,6 +14252,80 @@
     );
     return s;
   }
+  var ARRAY_BEGIN_RE = /\\begin\{array\}\{([^{}]*)\}/g;
+  function findArrayBegin(src, from) {
+    ARRAY_BEGIN_RE.lastIndex = from;
+    const m = ARRAY_BEGIN_RE.exec(src);
+    if (!m) return null;
+    return { index: m.index, spec: m[1], bodyStart: m.index + m[0].length };
+  }
+  function findMatchingArrayEnd(src, bodyStart) {
+    let depth = 1;
+    const re = /\\begin\{array\}|\\end\{array\}/g;
+    re.lastIndex = bodyStart;
+    let m;
+    while (m = re.exec(src)) {
+      if (m[0].startsWith("\\begin")) depth += 1;
+      else {
+        depth -= 1;
+        if (depth === 0) return m.index;
+      }
+    }
+    return -1;
+  }
+  function isSingleColumnSpec(spec) {
+    return /^[lcr]$/.test(spec.replace(/[|:\s]/g, ""));
+  }
+  function hasColumnSeparator(body) {
+    return /(^|[^\\])&/.test(body);
+  }
+  function unwrapInnerSingleColumnArrays(body) {
+    let out = "";
+    let i2 = 0;
+    while (i2 < body.length) {
+      const begin = findArrayBegin(body, i2);
+      if (!begin) {
+        out += body.slice(i2);
+        break;
+      }
+      out += body.slice(i2, begin.index);
+      const close2 = findMatchingArrayEnd(body, begin.bodyStart);
+      if (close2 < 0) {
+        out += body.slice(begin.index);
+        break;
+      }
+      const inner2 = unwrapInnerSingleColumnArrays(body.slice(begin.bodyStart, close2));
+      if (isSingleColumnSpec(begin.spec) && !hasColumnSeparator(inner2)) {
+        out += inner2;
+      } else {
+        out += `\\begin{array}{${begin.spec}}${inner2}\\end{array}`;
+      }
+      i2 = close2 + "\\end{array}".length;
+    }
+    return out;
+  }
+  function flattenNestedSingleColumnArrays(input) {
+    let out = "";
+    let i2 = 0;
+    while (i2 < input.length) {
+      const begin = findArrayBegin(input, i2);
+      if (!begin) {
+        out += input.slice(i2);
+        break;
+      }
+      out += input.slice(i2, begin.index);
+      const close2 = findMatchingArrayEnd(input, begin.bodyStart);
+      if (close2 < 0) {
+        out += input.slice(begin.index);
+        break;
+      }
+      const rawInner = input.slice(begin.bodyStart, close2);
+      const inner2 = isSingleColumnSpec(begin.spec) ? unwrapInnerSingleColumnArrays(rawInner) : flattenNestedSingleColumnArrays(rawInner);
+      out += `\\begin{array}{${begin.spec}}${inner2}\\end{array}`;
+      i2 = close2 + "\\end{array}".length;
+    }
+    return out;
+  }
   function repairCasesArray(input) {
     let s = input;
     s = s.replace(
@@ -14256,6 +14342,13 @@
     s = s.replace(
       /\\begin\{cases\}\s*\\begin\{array\}\{[lcr]*\}([\s\S]*?)\\end\{cases\}/g,
       "\\begin{cases}$1\\end{cases}"
+    );
+    s = s.replace(
+      /\\begin\{cases\}((?:(?!\\begin\{array\}|\\end\{cases\})[\s\S])*)\\begin\{array\}\{[lcr]*\}([\s\S]*?)\\end\{cases\}/g,
+      (full, head, rest) => {
+        if (/\\end\{array\}/.test(rest)) return full;
+        return `\\begin{cases}${head}${rest}\\end{cases}`;
+      }
     );
     s = s.replace(
       /(\\end\{cases\}(?:(?!\\begin\{array\}).)*?)\\end\{array\}/g,
@@ -14344,7 +14437,7 @@
     return s;
   }
   function foldPiecewiseArrayToCases(input) {
-    let s = input;
+    let s = flattenNestedSingleColumnArrays(input);
     for (let i2 = 0; i2 < 4; i2++) {
       s = s.replace(
         /\\begin\{array\}\{[lcr]+\}(\s*)\\begin\{array\}\{[lcr]+\}([\s\S]*?)\\end\{array\}(\s*)\\end\{array\}/g,
@@ -14447,8 +14540,8 @@
       (_m, pre, inn, rest) => `${pre}$${inn} ${rest.replace(/\$$/, "").trim()}$`
     );
     s = s.replace(
-      /\$\$(\s*\\(?:left|frac|dfrac|begin)[\s\S]*)$/gm,
-      (_m, body) => `$${body.trim()}$`
+      /(^|[^$])\$\$(\s*\\(?:left|frac|dfrac|begin)[^$\n]*)$/gm,
+      (_m, pre, body) => `${pre}$${body.trim()}$`
     );
     return s;
   }
