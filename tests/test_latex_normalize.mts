@@ -245,6 +245,40 @@ assert(!vectorText.includes("overset"), `raw overset leaked: ${vectorText}`);
 assert(!vectorText.includes("arrow"), `raw arrow leaked: ${vectorText}`);
 assert(normalizeTex("\\leftarrow x").includes("\\leftarrow"), "leftarrow was split");
 
+const missingDotPaper = parseMarkdownPaper(`
+1. 已知集合（ ）
+A. 1
+B. 2
+【答案】A
+【详解】交集。
+
+2. 命题否定（ ）
+A. 1
+B. 2
+【答案】B
+【详解】否定。
+
+3 已知正切（ ）
+A. 1
+B. 2
+【答案】A
+【详解】代入。
+
+4. 弧长为（ ）
+A. 1
+B. 2
+【答案】A
+【详解】弧长公式。
+`);
+assert(
+  missingDotPaper.questions.map((q) => q.index).join(",") === "1,2,3,4",
+  `missing question delimiter dropped questions: ${missingDotPaper.questions.map((q) => q.index).join(",")}`,
+);
+assert(
+  missingDotPaper.questions[2]?.stemHtml.includes("已知正切"),
+  `question 3 stem missing: ${missingDotPaper.questions[2]?.stemHtml}`,
+);
+
 const splitSup = "D. $2022 ^ {a-} ^ {c} +a&gt;2022 ^ {b-} ^ {c} +b$";
 assert(
   repairSplitSuperscript("2022 ^ {a-} ^ {c}") === "2022 ^{a-c}" &&

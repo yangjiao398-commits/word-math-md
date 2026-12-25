@@ -468,13 +468,91 @@ function splitSections(block: string): {
   return { stem, ...buckets };
 }
 
+const QUESTION_HIT_RE =
+  /(?:^|\n)\s*(?:#{1,6}\s*)?(?:第\s*(\d+)\s*题|(\d+)\s*(?:\\[.．]|[.．、]))(?:\s+|(?=\S))/g;
+
+/** 题号后漏了点号时补上，例如「3 已知」→「3. 已知」。 */
+export function repairMissingQuestionDelimiters(text: string): string {
+  const source = text || "";
+  const hits: Array<{ index: number; start: number }> = [];
+  const re = new RegExp(QUESTION_HIT_RE.source, "g");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    hits.push({
+      index: Number(match[1] || match[2]),
+      start: match.index + (match[0].startsWith("\n") ? 1 : 0),
+    });
+  }
+  if (!hits.length) return source;
+
+  const present = new Set(hits.map((hit) => hit.index));
+  const firstPos = new Map<number, number>();
+  for (const hit of hits) {
+    if (!firstPos.has(hit.index)) firstPos.set(hit.index, hit.start);
+  }
+  const maxN = Math.max(...present);
+  const missing: number[] = [];
+  for (let n = 1; n <= maxN; n++) {
+    if (!present.has(n)) missing.push(n);
+  }
+  if (!missing.length) return source;
+
+  const inserts: Array<{ pos: number; chunk: string }> = [];
+  for (const number of missing) {
+    let prevPos = 0;
+    for (let prev = number - 1; prev >= 1; prev--) {
+      const found = firstPos.get(prev);
+      if (found != null) {
+        prevPos = found;
+        break;
+      }
+    }
+    let nextPos = source.length;
+    for (let nxt = number + 1; nxt <= maxN; nxt++) {
+      const found = firstPos.get(nxt);
+      if (found != null) {
+        nextPos = found;
+        break;
+      }
+    }
+    const region = source.slice(prevPos, nextPos);
+    const spaced = new RegExp(
+      `(?:^|\\n)[ \\t]*(${number})(?![.\\d．、])[ \\t]+(?=\\S)`,
+    ).exec(region);
+    const glued =
+      spaced == null
+        ? new RegExp(
+            `(?:^|\\n)[ \\t]*(${number})(?![.\\d．、 \\t])(?=[\\u4e00-\\u9fff$\\\\*A-Da-d（(])`,
+          ).exec(region)
+        : null;
+    const found = spaced || glued;
+    if (!found || found.index == null || !found[1]) continue;
+    const numberStart = found.index + found[0].lastIndexOf(found[1]);
+    const insertAt = prevPos + numberStart + found[1].length;
+    inserts.push({ pos: insertAt, chunk: glued ? ". " : "." });
+    firstPos.set(number, prevPos + numberStart);
+    present.add(number);
+  }
+  if (!inserts.length) return source;
+  inserts.sort((a, b) => a.pos - b.pos);
+  let out = "";
+  let last = 0;
+  for (const item of inserts) {
+    out += source.slice(last, item.pos) + item.chunk;
+    last = item.pos;
+  }
+  return out + source.slice(last);
+}
+
 function normalizeMarkdown(raw: string): string {
   return prepareMarkdownMath(
-    raw
-      .replace(/^\uFEFF/, "")
-      .replace(/\r\n/g, "\n")
-      .replace(/\r/g, "\n")
-      .replace(/\u00a0/g, " "),
+    repairMissingQuestionDelimiters(
+      raw
+        .replace(/^\uFEFF/, "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n")
+        .replace(/\u00a0/g, " "),
+    ),
   ).trim();
 }
 

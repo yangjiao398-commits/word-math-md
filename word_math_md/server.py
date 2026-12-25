@@ -240,7 +240,7 @@ def _require_member(user: dict) -> dict:
     return user
 
 
-_PREVIEW_PARSE_VERSION = "5"
+_PREVIEW_PARSE_VERSION = "6"
 
 
 def _preview_source_digest(source: str) -> str:

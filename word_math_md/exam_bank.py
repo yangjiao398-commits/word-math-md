@@ -223,6 +223,71 @@ def split_sections(block: str) -> dict[str, str]:
     return {"stem": stem, **buckets}
 
 
+def repair_missing_question_delimiters(text: str) -> str:
+    """Restore a missing dot on a question number such as '3 已知'."""
+    source = text or ""
+    hits: list[tuple[int, int]] = []
+    for match in QUESTION_RE.finditer(source):
+        index = int(match.group(1) or match.group(2))
+        raw = match.group(0)
+        start = match.start() + (1 if raw.startswith("\n") else 0)
+        hits.append((index, start))
+    if not hits:
+        return source
+
+    present = {index for index, _start in hits}
+    first_pos: dict[int, int] = {}
+    for index, start in hits:
+        first_pos.setdefault(index, start)
+    max_n = max(present)
+    missing = [n for n in range(1, max_n + 1) if n not in present]
+    if not missing:
+        return source
+
+    inserts: list[tuple[int, str]] = []
+    for number in missing:
+        prev_pos = 0
+        for prev in range(number - 1, 0, -1):
+            if prev in first_pos:
+                prev_pos = first_pos[prev]
+                break
+        next_pos = len(source)
+        for nxt in range(number + 1, max_n + 1):
+            if nxt in first_pos:
+                next_pos = first_pos[nxt]
+                break
+        region = source[prev_pos:next_pos]
+        spaced = re.search(
+            rf"(?m)^[ \t]*({number})(?![.\d．、])([ \t]+)(?=\S)",
+            region,
+        )
+        glued = None
+        if spaced is None:
+            glued = re.search(
+                rf"(?m)^[ \t]*({number})(?![.\d．、 \t])(?=[\u4e00-\u9fff$\\*A-Da-d（(])",
+                region,
+            )
+        found = spaced or glued
+        if not found:
+            continue
+        insert_at = prev_pos + found.end(1)
+        inserts.append((insert_at, ". " if glued else "."))
+        first_pos[number] = prev_pos + found.start(1)
+        present.add(number)
+
+    if not inserts:
+        return source
+    inserts.sort()
+    parts: list[str] = []
+    last = 0
+    for pos, chunk in inserts:
+        parts.append(source[last:pos])
+        parts.append(chunk)
+        last = pos
+    parts.append(source[last:])
+    return "".join(parts)
+
+
 def _question_hits(text: str) -> list[tuple[int, int, int]]:
     hits: list[tuple[int, int, int]] = []
     for m in QUESTION_RE.finditer(text):
@@ -413,6 +478,7 @@ def parse_markdown_paper(
     title: str | None = None,
 ) -> ParsedPaper:
     text = raw.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = repair_missing_question_delimiters(text)
     chunks = split_by_question_number(text)
     if not chunks:
         raise ValueError(
@@ -1244,7 +1310,7 @@ def import_markdown_file(
     gaokao_paper: str | None = None,
 ) -> dict[str, Any]:
     original = path.read_text(encoding="utf-8-sig")
-    raw = repair_split_superscripts(original)
+    raw = repair_missing_question_delimiters(repair_split_superscripts(original))
     if raw != original:
         path.write_text(raw, encoding="utf-8")
     paper = parse_markdown_paper(

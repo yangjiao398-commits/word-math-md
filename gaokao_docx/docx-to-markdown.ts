@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import mammoth from "mammoth";
 import TurndownService from "turndown";
 import { wrapBareLatexAfterOptions } from "./latex-to-html";
+import { repairMissingQuestionDelimiters } from "./markdown-paper-parser";
 import { replaceOmmlWithLatexInXml } from "./omml-to-latex";
 
 export interface DocxToMarkdownResult {
@@ -337,7 +338,7 @@ export async function convertDocxBufferToMarkdown(
   let html = result.value || "";
   html = html.replace(/<img\b[^>]*src=(""|'')[^>]*>/gi, "");
 
-  const markdown = htmlToMarkdown(html);
+  const markdown = repairMissingQuestionDelimiters(htmlToMarkdown(html));
 
   return {
     markdown,

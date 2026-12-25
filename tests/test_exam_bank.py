@@ -173,6 +173,41 @@ B. $2$
     assert paper.questions[0].score == 5
 
 
+MISSING_DELIMITER_PAPER = """# 测试卷
+
+1. 已知集合 $A$（ ）
+A. 1
+B. 2
+【答案】A
+【详解】交集。
+
+2. 命题否定（ ）
+A. 1
+B. 2
+【答案】B
+【详解】否定。
+
+3 已知 tan α = 1/2（ ）
+A. 1
+B. 2
+【答案】A
+【详解】代入。
+
+4. 弧长为（ ）
+A. 1
+B. 2
+【答案】A
+【详解】弧长公式。
+"""
+
+
+def test_parse_recovers_question_missing_delimiter():
+    paper = parse_markdown_paper(MISSING_DELIMITER_PAPER, filename="missing-dot.md")
+    assert [q.question_no for q in paper.questions] == [1, 2, 3, 4]
+    assert "tan" in paper.questions[2].stem_md
+    assert paper.questions[0].stem_md.startswith("已知集合")
+
+
 def test_parse_questions_in_order():
     paper = parse_markdown_paper(SAMPLE, filename="测试卷.md", paper_code="T-01")
     assert paper.paper_code == "T-01"
